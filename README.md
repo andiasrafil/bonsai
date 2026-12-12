@@ -17,7 +17,7 @@ Running multiple AI coding sessions in parallel on mobile & multi-stack repos hi
 - **Org policies:** Many teams disable Claude Code hooks for security, breaking hook-based worktree setup.
 - **Fragmented QA drivers:** iOS and Android UI automation normally require completely different tools and agent prompts.
 
-**Bonsai** keeps your worktrees trimmed, fast, and isolated across **iOS, Android, and Backend**.
+**Bonsai** keeps your worktrees trimmed, fast, and isolated across **any stack** (iOS, Android, Flutter, React Native, KMP, Web, Backend, or monorepos).
 
 ---
 
@@ -34,7 +34,7 @@ Running multiple AI coding sessions in parallel on mobile & multi-stack repos hi
   - **iOS:** Fast `xcrun simctl clone` + headless boot or optional local Swift viewer (`install-viewer`, zero Gatekeeper friction).
   - **Android:** 1 base AVD launched in parallel via `-read-only -no-audio -no-boot-anim -no-window`, automatic port isolation (`5554`, `5556`...), custom display size/DPI (`wm size` / `wm density`), and animations disabled.
 - **Unified Accessibility UI Driver (`bonsai ui`):**
-  - Outputs identical compact `@e1, @e2...` refs for both **Android (`adb uiautomator`)** and **iOS (`xcrun simctl` + pluggable internal driver)** so QA agents use one shared prompt across both mobile platforms.
+  - Outputs identical compact `@e1, @e2...` refs for both **Android (`adb uiautomator`)** and **iOS (built-in mini XCTest driver or any pluggable custom driver)** so QA agents use one shared prompt across both mobile platforms.
 
 ---
 
@@ -46,7 +46,7 @@ git clone https://github.com/andiasrafil/bonsai.git
 cd bonsai
 ./install.sh
 
-# 2. Initialize inside any git repo (auto-detects ios / android / backend)
+# 2. Initialize inside any git repo (uses stack-agnostic default or --preset ios|android|backend)
 cd /path/to/your-repo
 bonsai init
 bonsai doctor
@@ -117,8 +117,10 @@ Every lifecycle script receives:
 ## Lightweight Simulator & Unified UI Driver
 
 ```bash
-# Auto-reads platform from bonsai.yaml
-bonsai sim start feat-login --headless
+# Single-OS repos read `sim.platform` from bonsai.yaml; multiplatform repos (Flutter/RN/KMP)
+# can run both iOS and Android side-by-side in the same worktree:
+bonsai sim start feat-login --platform ios --headless
+bonsai sim start feat-login --platform android --headless
 bonsai sim list
 bonsai sim stop feat-login
 bonsai sim clean
