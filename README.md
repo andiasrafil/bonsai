@@ -119,8 +119,12 @@ For iOS accessibility snapshot/tap/type/swipe, set `BONSAI_IOS_UI_DRIVER` to you
 ## Running End-to-End Tests
 
 ```bash
-./tests/e2e.sh                  # iOS (real Swift build/test) + sim + ui + freeze + gc
-./tests/e2e-android-backend.sh  # Android + Backend stacks
+./tests/run-all.sh      # Run all stacks (iOS, Android, Backend)
+
+# Or run individually:
+./tests/e2e-ios.sh      # iOS (real Swift build/test + sim + ui + freeze + gc)
+./tests/e2e-android.sh  # Android (Gradle + emulator + freeze + gc)
+./tests/e2e-backend.sh  # Backend (Node.js + VS Code worktree + freeze + gc)
 ```
 
 ## License
