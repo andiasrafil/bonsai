@@ -210,16 +210,22 @@ SLIM_DAEMON_GROUPS: Dict[str, List[str]] = {
     ],
 }
 
-# Curated non-essential Android Emulator background packages grouped by category.
-# Never touches SystemUI, WebView, InputMethod, or core Android runtime.
+# Curated non-essential Android Emulator background packages grouped by category (~65+ packages).
+# Never touches SystemUI, PackageManager, WebView, or core Android runtime.
 ANDROID_SLIM_GROUPS: Dict[str, List[str]] = {
     "assistant": [
         "com.google.android.googlequicksearchbox",
         "com.google.android.as",
         "com.google.android.as.oss",
+        "com.google.android.tts",
+        "com.google.android.marvin.talkback",
+        "com.google.android.projection.gearhead",
     ],
     "photos": [
         "com.google.android.apps.photos",
+        "com.android.camera2",
+        "com.google.android.GoogleCamera",
+        "com.android.gallery3d",
     ],
     "media": [
         "com.google.android.youtube",
@@ -227,23 +233,70 @@ ANDROID_SLIM_GROUPS: Dict[str, List[str]] = {
         "com.google.android.videos",
         "com.google.android.apps.books",
         "com.google.android.apps.magazines",
+        "com.google.android.apps.podcasts",
+        "com.android.musicfx",
     ],
     "maps": [
         "com.google.android.apps.maps",
+    ],
+    "browser": [
+        "com.android.chrome",
     ],
     "productivity": [
         "com.google.android.apps.docs",
         "com.google.android.calendar",
         "com.google.android.gm",
         "com.google.android.keep",
+        "com.google.android.deskclock",
+        "com.google.android.calculator",
+        "com.google.android.apps.nbu.files",
+        "com.google.android.apps.docs.editors.docs",
+    ],
+    "comms": [
+        "com.google.android.apps.messaging",
+        "com.google.android.dialer",
+        "com.google.android.contacts",
+        "com.google.android.apps.tachyon",
+        "com.android.messaging",
+        "com.android.dialer",
+        "com.android.contacts",
+        "com.android.calllogbackup",
+        "com.android.cellbroadcastreceiver",
+        "com.google.android.cellbroadcastreceiver",
+        "com.google.android.ims",
+    ],
+    "playstore": [
+        "com.android.vending",
+        "com.google.android.gms.supervision",
+        "com.google.android.play.games",
     ],
     "wellbeing": [
         "com.google.android.apps.wellbeing",
+        "com.google.android.apps.safetyhub",
+        "com.google.android.apps.restore",
+        "com.google.android.setupwizard",
+    ],
+    "ui_extras": [
+        "com.android.wallpaper.livepicker",
+        "com.android.wallpapercropper",
+        "com.android.dreams.basic",
+        "com.android.dreams.phototable",
+        "com.android.bips",
+        "com.android.printspooler",
+        "com.android.bookmarkprovider",
+        "com.android.egg",
+        "com.google.android.apps.wallpaper",
+        "com.google.android.apps.pixel.agent",
     ],
     "telemetry": [
         "com.google.android.feedback",
         "com.google.android.partnersetup",
         "com.google.android.onetimeinitializer",
+        "com.google.android.configupdater",
+        "com.google.mainline.telemetry",
+        "com.android.traceur",
+        "com.android.hotwordenrollment.okgoogle",
+        "com.android.hotwordenrollment.xgoogle",
     ],
 }
 
@@ -275,7 +328,7 @@ def apply_android_slim(target: str, enable: bool, packages: List[str], dry_run: 
     verb = "Slimming" if enable else "Restoring"
 
     if dry_run:
-        info(f"[dry-run] {verb} Android emulator {target}: pm {action} on {len(packages)} packages + animations={anim_val}")
+        info(f"[dry-run] {verb} Android emulator {target}: pm {action} + force-stop on {len(packages)} packages + animations={anim_val}")
         return
 
     adb_bin = find_android_tool("adb")
@@ -283,14 +336,30 @@ def apply_android_slim(target: str, enable: bool, packages: List[str], dry_run: 
         die("Android 'adb' is required for Android slimming.")
 
     info(f"{verb} Android emulator {target} ({len(packages)} packages)...")
-    for pkg in packages:
-        if enable:
-            run_cmd([adb_bin, "-s", target, "shell", "pm", "disable-user", "--user", "0", pkg], check=False)
-        else:
-            run_cmd([adb_bin, "-s", target, "shell", "pm", "enable", pkg], check=False)
-
-    for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
-        run_cmd([adb_bin, "-s", target, "shell", "settings", "put", "global", key, anim_val], check=False)
+    pkg_list = " ".join(packages)
+    if enable:
+        shell_cmd = (
+            f"for p in {pkg_list}; do "
+            "pm disable-user --user 0 $p >/dev/null 2>&1 || true; "
+            "am force-stop $p >/dev/null 2>&1 || true; "
+            "done; "
+            "settings put global window_animation_scale 0; "
+            "settings put global transition_animation_scale 0; "
+            "settings put global animator_duration_scale 0; "
+            "settings put global background_process_limit 2; "
+            "pm trim-caches 256M >/dev/null 2>&1 || true"
+        )
+    else:
+        shell_cmd = (
+            f"for p in {pkg_list}; do "
+            "pm enable $p >/dev/null 2>&1 || true; "
+            "done; "
+            "settings put global window_animation_scale 1; "
+            "settings put global transition_animation_scale 1; "
+            "settings put global animator_duration_scale 1; "
+            "settings delete global background_process_limit >/dev/null 2>&1 || true"
+        )
+    run_cmd([adb_bin, "-s", target, "shell", shell_cmd], check=False)
 
     ok(f"{'Slimmed' if enable else 'Restored'} Android emulator {target} ({len(packages)} packages, animations={anim_val})")
 
@@ -463,15 +532,16 @@ def cmd_start(args: argparse.Namespace) -> None:
     avd = args.avd or sim_cfg.get("avd")
     snapshot = args.snapshot or sim_cfg.get("snapshot")
     headless = True if args.headless else bool(sim_cfg.get("headless", False))
-    memory = args.memory if args.memory is not None else int(sim_cfg.get("memory", 2048))
+    slim_enabled = True if args.slim else bool(sim_cfg.get("slim", False))
+    slim_keep = args.slim_keep or (str(sim_cfg.get("slim_keep")) if sim_cfg.get("slim_keep") else None)
+    slim_list = str(sim_cfg.get("slim_list")) if sim_cfg.get("slim_list") else None
+    default_mem = 1536 if slim_enabled else 2048
+    memory = args.memory if args.memory is not None else int(sim_cfg.get("memory", default_mem))
     cores = args.cores if args.cores is not None else int(sim_cfg.get("cores", 2))
     display_size = args.display_size or sim_cfg.get("display_size")
     display_dpi = args.display_dpi if args.display_dpi is not None else sim_cfg.get("display_dpi")
     window_scale = args.window_scale if args.window_scale is not None else float(sim_cfg.get("window_scale", 0.5))
     viewer_bin = Path(str(sim_cfg.get("viewer_bin", SLIMSIM_BIN))).expanduser()
-    slim_enabled = True if args.slim else bool(sim_cfg.get("slim", False))
-    slim_keep = args.slim_keep or (str(sim_cfg.get("slim_keep")) if sim_cfg.get("slim_keep") else None)
-    slim_list = str(sim_cfg.get("slim_list")) if sim_cfg.get("slim_list") else None
 
     if platform == "ios":
         if args.dry_run:
@@ -547,6 +617,8 @@ def cmd_start(args: argparse.Namespace) -> None:
         "-no-audio",
         "-no-boot-anim",
         "-no-metrics",
+        "-camera-back", "none",
+        "-camera-front", "none",
         "-memory", str(memory),
         "-cores", str(cores),
     ]
