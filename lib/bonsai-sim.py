@@ -8,6 +8,7 @@ read-only snapshots + port isolation + display size/DPI customization).
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import shutil
@@ -24,191 +25,139 @@ from bonsai_config import load_config
 STATE_FILE = Path.home() / ".cache" / "bonsai" / "sims.json"
 SLIMSIM_BIN = Path.home() / ".local" / "share" / "bonsai" / "bin" / "slimsim"
 
-# Curated non-essential iOS Simulator background daemons grouped by category (~140+ services).
-# Never touches SpringBoard, BackBoard, XCTest, Accessibility, installd, or core networking/security.
+# Minimal Core Allowlist for iOS Simulator super-slim mode.
+# Everything NOT matching these patterns (or user --keep overrides) is disabled dynamically
+# from `launchctl list` so it works across iOS 18, 26, 27, 28+ without going stale.
+IOS_CORE_ALLOWLIST: List[str] = [
+    # Core simulator & boot
+    "com.apple.CoreSimulator.*",
+    "com.apple.SpringBoard",
+    "com.apple.backboardd",
+    "com.apple.runningboardd",
+    "com.apple.UserEventAgent-System",
+    "com.apple.cfprefsd.*",
+    "com.apple.distnoted.*",
+    "com.apple.notifyd",
+    "com.apple.syslogd",
+    "com.apple.aslmanager",
+    "com.apple.systemstatusd",
+    "com.apple.xpc.launchd.*",
+    # App installation, lifecycle, UI & keyboard
+    "com.apple.mobile.installd",
+    "com.apple.MobileInstallationHelperService",
+    "com.apple.lsd",
+    "com.apple.containermanagerd",
+    "com.apple.pluginkit.pkd",
+    "com.apple.InputUI",
+    "com.apple.fontservicesd",
+    "com.apple.iconservices.*",
+    "com.apple.pasteboard.pasted",
+    "com.apple.localizationswitcherd",
+    "com.apple.usernotificationsd",
+    # Networking, TLS, permissions
+    "com.apple.configd_sim",
+    "com.apple.nsurlsessiond",
+    "com.apple.securityd",
+    "com.apple.trustd",
+    "com.apple.tccd",
+    "com.apple.mDNSResponder*",
+    # Accessibility & XCTest / QA automation
+    "com.apple.AccessibilityUIServer",
+    "com.apple.accessibility.*",
+    "com.apple.testmanagerd*",
+    "com.apple.dt.*",
+]
+
+# Optional named groups users can pass to `--keep` (e.g. `--keep photos,maps,push`)
+# or exact daemon labels (e.g. `--keep com.apple.apsd`).
 SLIM_DAEMON_GROUPS: Dict[str, List[str]] = {
-    "siri": [
-        "com.apple.assistantd",
-        "com.apple.assistant_service",
-        "com.apple.assistant_cdmd",
-        "com.apple.siriactionsd",
-        "com.apple.siriknowledged",
-        "com.apple.sirittsd",
-        "com.apple.SiriTTSTrainingAgent",
-        "com.apple.siriinferenced",
-        "com.apple.siri.context.service",
-        "com.apple.siri.activation.service",
-        "com.apple.voiced",
-        "com.apple.TrialArchivingService",
-        "com.apple.triald",
-        "com.apple.DictationIM",
-        "com.apple.speech.speechsynthesisd",
-        "com.apple.speech.localspeechrecognition",
-    ],
-    "intelligence": [
-        "com.apple.modelcatalogd",
-        "com.apple.generativeexperiencesd",
-        "com.apple.intelligenceplatformd",
-        "com.apple.intelligencecontextd",
-        "com.apple.intelligenceflowd",
-        "com.apple.proactived",
-        "com.apple.proactiveeventtrackerd",
-        "com.apple.chronod",
-        "com.apple.biomesyncd",
-        "com.apple.BiomeAgent",
-        "com.apple.biome.AccessService",
-        "com.apple.peopled",
-        "com.apple.feedbackd",
-        "com.apple.sensorkitd",
-        "com.apple.UsageTrackingAgent",
-    ],
-    "spotlight": [
-        "com.apple.corespotlightd",
-        "com.apple.corespotlightservice",
-        "com.apple.spotlightknowledged",
-        "com.apple.spotlightknowledged.updater",
-        "com.apple.spotlightknowledged.importer",
-        "com.apple.suggestd",
-        "com.apple.duetexpertd",
-        "com.apple.knowledge-agent",
-        "com.apple.ContextStoreAgent",
-        "com.apple.searchpartyd",
-        "com.apple.parsecd",
-        "com.apple.parsec-fbf",
-        "com.apple.reversetemplated",
-    ],
+    "push": ["com.apple.apsd", "com.apple.apsd.sim"],
     "photos": [
+        "com.apple.assetsd",
+        "com.apple.photolibraryd",
         "com.apple.photoanalysisd",
         "com.apple.mediaanalysisd",
-        "com.apple.assetsd",
-        "com.apple.cloudphotod",
-        "com.apple.photolibraryd",
-        "com.apple.Photos.Migration",
-        "com.apple.photos.ImageConversionService",
-        "com.apple.photos.VideoConversionService",
-        "com.apple.cameracaptured",
         "com.apple.medialibraryd",
     ],
-    "icloud": [
-        "com.apple.cloudd",
-        "com.apple.cloudpaird",
-        "com.apple.bird",
-        "com.apple.apsd.sim",
-        "com.apple.syncdefaultsd",
-        "com.apple.protectedcloudstorage.protectedcloudkeysyncing",
-        "com.apple.familycircled",
-        "com.apple.findmydeviced",
-        "com.apple.fmfd",
-        "com.apple.fmd",
-        "com.apple.icloud.searchpartyd",
-        "com.apple.icloud.findmydeviced",
-        "com.apple.SafariCloudHistoryPushAgent",
-        "com.apple.SafariBookmarksSyncAgent",
-        "com.apple.akd",
-        "com.apple.cdp.daemon",
-        "com.apple.followupd",
-        "com.apple.kvsd",
-    ],
-    "health": [
-        "com.apple.healthd",
-        "com.apple.healthappd",
-        "com.apple.healthrecordsd",
-        "com.apple.fitnesscoachingd",
-        "com.apple.activitysharingd",
-        "com.apple.nanoregistryd",
-        "com.apple.nanoprefsyncd",
-        "com.apple.companionappd",
-        "com.apple.pairedsyncd",
-    ],
-    "media": [
-        "com.apple.itunescloudd",
-        "com.apple.itunesstored",
-        "com.apple.appstored",
-        "com.apple.storebookkeeperd",
-        "com.apple.mediaremoted",
-        "com.apple.Music.MPMusicPlayerApplicationControllerInternal",
-        "com.apple.newsd",
-        "com.apple.bookassetd",
-        "com.apple.bookdatastored",
-        "com.apple.podcasts.PodcastsAuthKit",
-        "com.apple.TVRemoteConnectionService",
-        "com.apple.airplayxpchelper",
-        "com.apple.avconferenced",
-        "com.apple.callservicesd",
-    ],
-    "comms": [
-        "com.apple.imagent",
-        "com.apple.imavagent",
-        "com.apple.imtransferagent",
-        "com.apple.imautomatichistorydeletionagent",
-        "com.apple.identityservicesd",
-        "com.apple.idsfoundation",
-        "com.apple.email.maild",
-        "com.apple.dataaccess.dataaccessd",
-        "com.apple.calaccessd",
-        "com.apple.remindd",
-        "com.apple.contactsd",
-        "com.apple.AddressBook.ContactsAccountsService",
-        "com.apple.sharingd",
-        "com.apple.rapportd",
-        "com.apple.CommCenter",
-        "com.apple.CommCenterMobileHelper",
-    ],
-    "wallet": [
-        "com.apple.passd",
-        "com.apple.financed",
-        "com.apple.nfcd",
-        "com.apple.seserviced",
-    ],
-    "homekit": [
-        "com.apple.homed",
-        "com.apple.homeenergyd",
-        "com.apple.matterd",
-    ],
-    "weather": [
-        "com.apple.weatherd",
-        "com.apple.stocksd",
-    ],
     "maps": [
+        "com.apple.locationd",
         "com.apple.geod",
         "com.apple.navd",
         "com.apple.routined",
-        "com.apple.locationd",
-        "com.apple.Maps.mapspushd",
     ],
-    "telemetry": [
-        "com.apple.analyticsd",
-        "com.apple.diagnosticd",
-        "com.apple.osanalytics.osanalyticshelper",
-        "com.apple.CrashReporterSupportHelper",
-        "com.apple.ReportCrash",
-        "com.apple.symptomsd",
-        "com.apple.logd_helper",
-        "com.apple.mobileassetd",
-        "com.apple.softwareupdateservicesd",
-        "com.apple.otatask",
-        "com.apple.adprivacyd",
-        "com.apple.ap.adprivacyd",
-        "com.apple.promotedcontentd",
+    "icloud": [
+        "com.apple.cloudd",
+        "com.apple.bird",
+        "com.apple.accountsd",
+        "com.apple.akd",
+        "com.apple.syncdefaultsd",
     ],
-    "extras": [
-        "com.apple.tipsd",
-        "com.apple.gamed",
-        "com.apple.GameController.gamecontrollerd",
-        "com.apple.shortcuts.ViewService",
-        "com.apple.siri.shortcuts",
-        "com.apple.ScreenTimeAgent",
-        "com.apple.dmd",
-        "com.apple.managedconfiguration.mdmd",
-        "com.apple.askpermissiond",
-        "com.apple.ClassKit.progressd",
-        "com.apple.printd",
-        "com.apple.QuickLookThumbnailing",
-        "com.apple.translationd",
-        "com.apple.textunderstandingd",
-        "com.apple.Stickers.UserGenerated",
+    "siri": [
+        "com.apple.assistantd",
+        "com.apple.assistant_service",
+        "com.apple.siriactionsd",
+        "com.apple.siriknowledged",
     ],
+    "spotlight": [
+        "com.apple.corespotlightd",
+        "com.apple.searchd",
+        "com.apple.suggestd",
+    ],
+    "comms": [
+        "com.apple.imagent",
+        "com.apple.identityservicesd",
+        "com.apple.contactsd",
+        "com.apple.calaccessd",
+    ],
+    "wallet": ["com.apple.passd", "com.apple.financed"],
+    "health": ["com.apple.healthd", "com.apple.fitnesscoachingd"],
+    "media": ["com.apple.mediaremoted", "com.apple.itunesstored", "com.apple.appstored"],
 }
+
+
+def slim_record_path(udid: str) -> Path:
+    return Path.home() / ".cache" / "bonsai" / f"slim-{udid}.json"
+
+
+def is_ios_core_or_kept(label: str, keep_patterns: List[str]) -> bool:
+    for pat in IOS_CORE_ALLOWLIST:
+        if fnmatch.fnmatch(label, pat):
+            return True
+    for pat in keep_patterns:
+        if fnmatch.fnmatch(label, pat):
+            return True
+    return False
+
+
+def expand_ios_keep_patterns(keep_csv: Optional[str]) -> List[str]:
+    patterns: List[str] = []
+    for token in (keep_csv or "").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        low = token.lower()
+        if low in SLIM_DAEMON_GROUPS:
+            patterns.extend(SLIM_DAEMON_GROUPS[low])
+        else:
+            patterns.append(token)
+    return patterns
+
+
+def discover_ios_non_essential_daemons(udid: str, keep_csv: Optional[str]) -> List[str]:
+    res = run_cmd(["xcrun", "simctl", "spawn", udid, "launchctl", "list"], check=False)
+    keep_patterns = expand_ios_keep_patterns(keep_csv)
+    daemons: List[str] = []
+    for line in (res.stdout or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        pid, label = parts[0], parts[2]
+        if pid == "-":
+            continue
+        if is_ios_core_or_kept(label, keep_patterns):
+            continue
+        daemons.append(label)
+    return sorted(set(daemons))
 
 # Curated non-essential Android Emulator background packages grouped by category (~65+ packages).
 # Never touches SystemUI, PackageManager, WebView, or core Android runtime.
@@ -364,22 +313,58 @@ def apply_android_slim(target: str, enable: bool, packages: List[str], dry_run: 
     ok(f"{'Slimmed' if enable else 'Restored'} Android emulator {target} ({len(packages)} packages, animations={anim_val})")
 
 
-def apply_slim_to_udid(udid: str, enable: bool, daemons: List[str], reboot: bool, dry_run: bool) -> None:
+def apply_slim_to_udid(
+    udid: str,
+    enable: bool,
+    keep_csv: Optional[str],
+    custom_list_path: Optional[str],
+    reboot: bool,
+    dry_run: bool,
+) -> None:
     action = "disable" if enable else "enable"
-    verb = "Slimming" if enable else "Restoring"
+    verb = "Super-slimming" if enable else "Restoring"
+
     if dry_run:
-        info(f"[dry-run] {verb} iOS simulator {udid}: {action} {len(daemons)} non-essential daemons")
+        if custom_list_path:
+            daemons = resolve_slim_items("ios", keep_csv, custom_list_path)
+            info(f"[dry-run] {verb} iOS simulator {udid}: {action} {len(daemons)} custom daemons")
+        else:
+            keep_p = expand_ios_keep_patterns(keep_csv)
+            info(
+                f"[dry-run] {verb} iOS simulator {udid} (allowlist mode: "
+                f"{len(IOS_CORE_ALLOWLIST)} core patterns + {len(keep_p)} kept overrides)"
+            )
         if reboot:
             info(f"[dry-run] xcrun simctl shutdown {udid} && xcrun simctl boot {udid}")
         return
 
-    info(f"{verb} iOS simulator {udid} ({action} {len(daemons)} daemons)...")
     # Simulator must be booted for `simctl spawn ... launchctl`
     run_cmd(["xcrun", "simctl", "boot", udid], check=False)
-    # Run all launchctl operations in a single spawn for speed (<1s)
-    svc_list = " ".join(daemons)
-    shell_cmd = f"for s in {svc_list}; do launchctl {action} system/$s 2>/dev/null || true; done"
-    run_cmd(["xcrun", "simctl", "spawn", udid, "/bin/sh", "-c", shell_cmd], check=False)
+
+    rec_path = slim_record_path(udid)
+    if enable:
+        if custom_list_path:
+            daemons = resolve_slim_items("ios", keep_csv, custom_list_path)
+        else:
+            daemons = discover_ios_non_essential_daemons(udid, keep_csv)
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        rec_path.write_text(json.dumps({"udid": udid, "disabled": daemons}, indent=2), encoding="utf-8")
+    else:
+        if custom_list_path:
+            daemons = resolve_slim_items("ios", keep_csv, custom_list_path)
+        elif rec_path.exists():
+            daemons = json.loads(rec_path.read_text(encoding="utf-8")).get("disabled", [])
+        else:
+            daemons = resolve_slim_items("ios", None, None)
+
+    info(f"{verb} iOS simulator {udid} ({action} {len(daemons)} daemons)...")
+    if daemons:
+        svc_list = " ".join(daemons)
+        shell_cmd = f"for s in {svc_list}; do launchctl {action} system/$s 2>/dev/null || true; done"
+        run_cmd(["xcrun", "simctl", "spawn", udid, "/bin/sh", "-c", shell_cmd], check=False)
+
+    if not enable and rec_path.exists():
+        rec_path.unlink()
 
     if reboot:
         info(f"Rebooting simulator {udid} to apply launchd overrides...")
@@ -387,7 +372,7 @@ def apply_slim_to_udid(udid: str, enable: bool, daemons: List[str], reboot: bool
         run_cmd(["xcrun", "simctl", "boot", udid], check=False)
         run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"])
 
-    ok(f"{'Slimmed' if enable else 'Restored'} iOS simulator {udid} ({len(daemons)} daemons {action}d)")
+    ok(f"{'Super-slimmed' if enable else 'Restored'} iOS simulator {udid} ({len(daemons)} daemons {action}d)")
 
 
 def die(msg: str, code: int = 1) -> None:
@@ -548,8 +533,7 @@ def cmd_start(args: argparse.Namespace) -> None:
             info(f"[dry-run] Would clone/reuse iOS simulator 'bonsai-{ws}' (device={device or 'iPhone'})")
             info(f"[dry-run] xcrun simctl boot <udid> (headless={headless}, scale={window_scale}, slim={slim_enabled})")
             if slim_enabled:
-                daemons = resolve_slim_items("ios", slim_keep, slim_list)
-                apply_slim_to_udid("<udid>", True, daemons, reboot=True, dry_run=True)
+                apply_slim_to_udid("<udid>", True, slim_keep, slim_list, reboot=True, dry_run=True)
             return
 
         sim = find_or_create_ios_sim(ws, device)
@@ -560,8 +544,7 @@ def cmd_start(args: argparse.Namespace) -> None:
             run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"])
 
         if slim_enabled and not state.get("instances", {}).get(state_key, {}).get("slimmed"):
-            daemons = resolve_slim_items("ios", slim_keep, slim_list)
-            apply_slim_to_udid(udid, True, daemons, reboot=True, dry_run=False)
+            apply_slim_to_udid(udid, True, slim_keep, slim_list, reboot=True, dry_run=False)
 
         if not headless:
             if viewer_bin.exists():
@@ -824,12 +807,12 @@ def cmd_slim(args: argparse.Namespace) -> None:
             state_key = keys[0]
             target = state["instances"][state_key]["target"]
 
-    items = resolve_slim_items(platform, keep, custom_list)
     enable_slim = args.action == "on"
 
     if platform == "ios":
-        apply_slim_to_udid(target, enable_slim, items, reboot=not args.no_reboot, dry_run=args.dry_run)
+        apply_slim_to_udid(target, enable_slim, keep, custom_list, reboot=not args.no_reboot, dry_run=args.dry_run)
     else:
+        items = resolve_slim_items(platform, keep, custom_list)
         apply_android_slim(target, enable_slim, items, dry_run=args.dry_run)
 
     if state_key and not args.dry_run:
