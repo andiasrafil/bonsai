@@ -1,0 +1,5 @@
+# Files copied from main checkout into new worktrees (gitignored config files).
+# Native to Claude Code Desktop and honored identically by `bonsai`.
+.env
+.env.local
+config/*.local.json

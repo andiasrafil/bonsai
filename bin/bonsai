@@ -1,0 +1,806 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="0.1.0"
+MARKER_FILE=".bonsai-bootstrapped"
+DEFAULT_MIN_DISK_GB=20
+
+# Colors (disabled if not a TTY)
+if [ -t 1 ]; then
+  RED=$'\033[0;31m'
+  GREEN=$'\033[0;32m'
+  YELLOW=$'\033[1;33m'
+  BLUE=$'\033[0;34m'
+  BOLD=$'\033[1m'
+  DIM=$'\033[2m'
+  NC=$'\033[0m'
+else
+  RED='' GREEN='' YELLOW='' BLUE='' BOLD='' DIM='' NC=''
+fi
+
+info()    { printf "${BLUE}▸${NC} %s\n" "$*"; }
+success() { printf "${GREEN}✓${NC} %s\n" "$*"; }
+warn()    { printf "${YELLOW}!${NC} %s\n" "$*" >&2; }
+error()   { printf "${RED}✗${NC} %s\n" "$*" >&2; }
+die()     { error "$*"; exit 1; }
+
+# Resolve symlink to find bonsai repo root (for templates)
+resolve_script_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    case "$src" in
+      /*) ;;
+      *) src="$dir/$src" ;;
+    esac
+  done
+  cd -P "$(dirname "$src")/.." && pwd
+}
+
+BONSAI_HOME="$(resolve_script_dir)"
+
+# Git helpers
+require_git_repo() {
+  git rev-parse --git-dir >/dev/null 2>&1 || die "Not inside a git repository."
+}
+
+# Main repository root (works even when invoked from inside a linked worktree)
+get_main_root() {
+  local common_dir
+  common_dir="$(git rev-parse --git-common-dir)"
+  case "$common_dir" in
+    /*) ;;
+    *) common_dir="$(pwd)/$common_dir" ;;
+  esac
+  # common_dir is <main_root>/.git
+  cd -P "$common_dir/.." && pwd
+}
+
+get_current_root() {
+  git rev-parse --show-toplevel
+}
+
+is_linked_worktree() {
+  local git_dir common_dir
+  git_dir="$(cd -P "$(git rev-parse --git-dir)" && pwd)"
+  common_dir="$(cd -P "$(git rev-parse --git-common-dir)" && pwd)"
+  [ "$git_dir" != "$common_dir" ]
+}
+
+get_default_branch() {
+  local main_root="$1"
+  local ref
+  ref="$(git -C "$main_root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [ -n "$ref" ]; then
+    echo "${ref#origin/}"
+    return
+  fi
+  for candidate in main master develop; do
+    if git -C "$main_root" show-ref --verify --quiet "refs/heads/$candidate"; then
+      echo "$candidate"
+      return
+    fi
+  done
+  git -C "$main_root" rev-parse --abbrev-ref HEAD
+}
+
+# Minimal YAML reader for bonsai.yaml (no external dependencies, bash 3.2 safe)
+# Usage: yaml_get <file> <section> <key>   (pass "" for top-level key)
+yaml_get() {
+  local file="$1"
+  local section="$2"
+  local key="$3"
+  [ -f "$file" ] || return 0
+
+  awk -v sec="$section" -v k="$key" '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      # strip inline comments outside quotes (simple heuristic)
+      line = $0
+      sub(/[[:space:]]+#.*$/, "", line)
+    }
+    sec == "" {
+      if (line ~ "^" k "[[:space:]]*:") {
+        sub("^" k "[[:space:]]*:[[:space:]]*", "", line)
+        gsub(/^["'\'']|["'\'']$/, "", line)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+        print line
+        exit
+      }
+      next
+    }
+    line ~ "^" sec "[[:space:]]*:" { in_sec = 1; next }
+    in_sec && line ~ "^[^[:space:]]" { in_sec = 0 }
+    in_sec && line ~ "^[[:space:]]+" k "[[:space:]]*:" {
+      sub("^[[:space:]]+" k "[[:space:]]*:[[:space:]]*", "", line)
+      gsub(/^["'\'']|["'\'']$/, "", line)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      print line
+      exit
+    }
+  ' "$file"
+}
+
+get_free_disk_gb() {
+  local target_dir="${1:-.}"
+  df -k "$target_dir" | awk 'NR==2 { printf "%d", $4 / 1048576 }'
+}
+
+# Copy files matching .worktreeinclude from main_root to worktree_path
+copy_worktree_includes() {
+  local main_root="$1"
+  local wt_path="$2"
+  local include_file="$main_root/.worktreeinclude"
+  [ -f "$include_file" ] || return 0
+
+  local copied=0
+  while IFS= read -r pattern || [ -n "$pattern" ]; do
+    # trim whitespace & skip comments/blank
+    pattern="$(echo "$pattern" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [ -z "$pattern" ] && continue
+    case "$pattern" in \#*) continue ;; esac
+
+    # Expand relative to main_root
+    local match
+    while IFS= read -r match; do
+      [ -z "$match" ] && continue
+      local rel="${match#$main_root/}"
+      local dest="$wt_path/$rel"
+      if [ ! -e "$dest" ]; then
+        mkdir -p "$(dirname "$dest")"
+        cp -R "$match" "$dest"
+        copied=$((copied + 1))
+      fi
+    done < <(cd "$main_root" && find . -path "./.git" -prune -o -path "./$pattern" -print 2>/dev/null | sed 's|^\./|'"$main_root/"'|')
+  done < "$include_file"
+
+  if [ "$copied" -gt 0 ]; then
+    success "Copied $copied item(s) from .worktreeinclude"
+  fi
+}
+
+# Run a lifecycle script defined in bonsai.yaml
+run_lifecycle_script() {
+  local main_root="$1"
+  local wt_path="$2"
+  local ws_name="$3"
+  local phase="$4" # setup | archive | freeze | gc
+
+  local config="$main_root/bonsai.yaml"
+  [ -f "$config" ] || return 0
+
+  local script_cmd
+  script_cmd="$(yaml_get "$config" "scripts" "$phase")"
+  [ -n "$script_cmd" ] || return 0
+
+  info "Running scripts.$phase: $script_cmd"
+  (
+    cd "$wt_path"
+    export BONSAI_WORKTREE_PATH="$wt_path"
+    export BONSAI_ROOT_PATH="$main_root"
+    export BONSAI_WORKSPACE_NAME="$ws_name"
+    bash -c "$script_cmd"
+  )
+}
+
+detect_stack() {
+  local root="$1"
+  if ls "$root"/*.xcodeproj >/dev/null 2>&1 || ls "$root"/*.xcworkspace >/dev/null 2>&1 || [ -f "$root/Package.swift" ]; then
+    echo "ios"
+  elif [ -f "$root/build.gradle" ] || [ -f "$root/build.gradle.kts" ] || [ -f "$root/settings.gradle" ] || [ -f "$root/settings.gradle.kts" ]; then
+    echo "android"
+  else
+    echo "backend"
+  fi
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Commands
+# ─────────────────────────────────────────────────────────────────────────────
+
+cmd_init() {
+  require_git_repo
+  local main_root
+  main_root="$(get_main_root)"
+
+  local stack=""
+  local force=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --stack) stack="${2:-}"; shift 2 ;;
+      --force) force=1; shift ;;
+      -h|--help)
+        cat <<EOF
+Usage: bonsai init [--stack ios|android|backend] [--force]
+
+Initializes bonsai.yaml, lifecycle scripts, .worktreeinclude, and installs
+a Git post-checkout hook so worktrees created via Claude Code Desktop or
+plain git worktree add are bootstrapped automatically.
+EOF
+        return 0 ;;
+      *) die "Unknown option for init: $1" ;;
+    esac
+  done
+
+  if [ -z "$stack" ]; then
+    stack="$(detect_stack "$main_root")"
+    info "Auto-detected stack: ${BOLD}$stack${NC}"
+  fi
+
+  local tpl_dir="$BONSAI_HOME/templates/$stack"
+  [ -d "$tpl_dir" ] || die "Unknown stack '$stack'. Available: ios, android, backend"
+
+  # 1. Copy bonsai.yaml
+  if [ ! -f "$main_root/bonsai.yaml" ] || [ "$force" -eq 1 ]; then
+    cp "$tpl_dir/bonsai.yaml" "$main_root/bonsai.yaml"
+    success "Created bonsai.yaml ($stack template)"
+  else
+    warn "bonsai.yaml already exists (use --force to overwrite)"
+  fi
+
+  # 2. Copy .worktreeinclude
+  if [ -f "$tpl_dir/.worktreeinclude" ]; then
+    if [ ! -f "$main_root/.worktreeinclude" ] || [ "$force" -eq 1 ]; then
+      cp "$tpl_dir/.worktreeinclude" "$main_root/.worktreeinclude"
+      success "Created .worktreeinclude ($stack template)"
+    else
+      warn ".worktreeinclude already exists (skipped)"
+    fi
+  fi
+
+  # 3. Copy scripts/bonsai-*
+  mkdir -p "$main_root/scripts"
+  for f in "$tpl_dir"/scripts/*; do
+    [ -f "$f" ] || continue
+    local base
+    base="$(basename "$f")"
+    if [ ! -f "$main_root/scripts/$base" ] || [ "$force" -eq 1 ]; then
+      cp "$f" "$main_root/scripts/$base"
+      chmod +x "$main_root/scripts/$base"
+      success "Created scripts/$base"
+    else
+      warn "scripts/$base already exists (skipped)"
+    fi
+  done
+
+  # 3. Ensure .bonsai-bootstrapped is in .git/info/exclude (no repo pollution)
+  local exclude_file="$main_root/.git/info/exclude"
+  mkdir -p "$(dirname "$exclude_file")"
+  touch "$exclude_file"
+  if ! grep -qxF "$MARKER_FILE" "$exclude_file" 2>/dev/null; then
+    echo "$MARKER_FILE" >> "$exclude_file"
+    success "Added $MARKER_FILE to .git/info/exclude"
+  fi
+
+  # 4. Install Git post-checkout hook (works with Claude Code Desktop worktrees!)
+  install_git_hook "$main_root"
+
+  printf "\n"
+  success "bonsai initialized for ${BOLD}$stack${NC}!"
+  info "Next: run ${BOLD}bonsai doctor${NC} or ${BOLD}bonsai worktree create <task-name>${NC}"
+}
+
+install_git_hook() {
+  local main_root="$1"
+  local hooks_dir="$main_root/.git/hooks"
+  local hook_file="$hooks_dir/post-checkout"
+  local marker_begin="# >>> bonsai post-checkout >>>"
+  local marker_end="# <<< bonsai post-checkout <<<"
+
+  mkdir -p "$hooks_dir"
+
+  if [ -f "$hook_file" ] && grep -qF "$marker_begin" "$hook_file"; then
+    success "Git post-checkout hook already installed"
+    return 0
+  fi
+
+  if [ ! -f "$hook_file" ]; then
+    printf "#!/usr/bin/env bash\n" > "$hook_file"
+  fi
+
+  cat >> "$hook_file" <<EOF
+
+$marker_begin
+# Auto-bootstrap newly created linked worktrees (compatible with Claude Code Desktop)
+if [ "\${3:-0}" = "1" ] && command -v bonsai >/dev/null 2>&1; then
+  bonsai cache bootstrap --quiet-if-done || true
+fi
+$marker_end
+EOF
+  chmod +x "$hook_file"
+  success "Installed Git post-checkout hook at .git/hooks/post-checkout"
+}
+
+cmd_cache_bootstrap() {
+  require_git_repo
+  local quiet_if_done=0
+  local force=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --quiet-if-done) quiet_if_done=1; shift ;;
+      --force) force=1; shift ;;
+      *) die "Unknown option for cache bootstrap: $1" ;;
+    esac
+  done
+
+  local cur_root main_root
+  cur_root="$(get_current_root)"
+  main_root="$(get_main_root)"
+
+  if ! is_linked_worktree && [ "$force" -eq 0 ]; then
+    [ "$quiet_if_done" -eq 1 ] && return 0
+    warn "You are in the main checkout (not a linked worktree). Pass --force to run anyway."
+    return 0
+  fi
+
+  if [ -f "$cur_root/$MARKER_FILE" ] && [ "$force" -eq 0 ]; then
+    [ "$quiet_if_done" -eq 1 ] && return 0
+    success "Worktree already bootstrapped ($MARKER_FILE exists). Pass --force to re-run."
+    return 0
+  fi
+
+  local ws_name
+  ws_name="$(basename "$cur_root")"
+  info "Bootstrapping worktree ${BOLD}$ws_name${NC}..."
+  copy_worktree_includes "$main_root" "$cur_root"
+  run_lifecycle_script "$main_root" "$cur_root" "$ws_name" "setup"
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "$cur_root/$MARKER_FILE"
+  success "Worktree bootstrapped ($MARKER_FILE written)"
+}
+
+resolve_worktree_dir() {
+  local main_root="$1"
+  local configured
+  configured="$(yaml_get "$main_root/bonsai.yaml" "" "worktree_dir")"
+  if [ -n "$configured" ]; then
+    case "$configured" in
+      /*) echo "$configured" ;;
+      *) echo "$main_root/$configured" ;;
+    esac
+  else
+    # Default sibling directory: ../<repo>-worktrees
+    local parent repo_name
+    parent="$(dirname "$main_root")"
+    repo_name="$(basename "$main_root")"
+    echo "$parent/${repo_name}-worktrees"
+  fi
+}
+
+cmd_worktree_create() {
+  require_git_repo
+  local name=""
+  local base_branch=""
+  local setup_mode="run" # run | skip
+  local open_cmd=""      # claude | code | none
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --from) base_branch="${2:-}"; shift 2 ;;
+      --setup) setup_mode="${2:-run}"; shift 2 ;;
+      --open) open_cmd="${2:-}"; shift 2 ;;
+      -h|--help)
+        cat <<EOF
+Usage: bonsai worktree create <name> [--from <base-branch>] [--setup run|skip] [--open claude|code]
+EOF
+        return 0 ;;
+      -*) die "Unknown option: $1" ;;
+      *)
+        if [ -z "$name" ]; then
+          name="$1"; shift
+        else
+          die "Unexpected argument: $1"
+        fi ;;
+    esac
+  done
+
+  [ -n "$name" ] || die "Missing worktree name. Usage: bonsai worktree create <name>"
+
+  local main_root
+  main_root="$(get_main_root)"
+
+  # Proactive disk guard
+  local min_gb free_gb
+  min_gb="$(yaml_get "$main_root/bonsai.yaml" "" "disk_min_gb")"
+  min_gb="${min_gb:-$DEFAULT_MIN_DISK_GB}"
+  free_gb="$(get_free_disk_gb "$main_root")"
+  if [ "$free_gb" -lt "$min_gb" ]; then
+    warn "Low disk space: ${free_gb} GB free (threshold: ${min_gb} GB)."
+    warn "Tip: run 'bonsai gc' or 'bonsai worktree freeze <name>' to reclaim space."
+    if [ -t 0 ]; then
+      printf "Continue creating worktree anyway? [y/N] "
+      local ans=""
+      read -r ans
+      case "$ans" in
+        y|Y|yes|YES) ;;
+        *) die "Aborted due to low disk space." ;;
+      esac
+    fi
+  fi
+
+  local wt_base wt_path branch_name
+  wt_base="$(resolve_worktree_dir "$main_root")"
+  mkdir -p "$wt_base"
+  wt_path="$wt_base/$name"
+  branch_name="$name"
+
+  [ ! -e "$wt_path" ] || die "Worktree path already exists: $wt_path"
+
+  if [ -z "$base_branch" ]; then
+    base_branch="$(get_default_branch "$main_root")"
+  fi
+
+  info "Creating worktree ${BOLD}$name${NC} from ${BOLD}$base_branch${NC}..."
+  if git -C "$main_root" show-ref --verify --quiet "refs/heads/$branch_name"; then
+    git -C "$main_root" worktree add "$wt_path" "$branch_name"
+  else
+    git -C "$main_root" worktree add -b "$branch_name" "$wt_path" "$base_branch"
+  fi
+
+  if [ "$setup_mode" = "run" ]; then
+    # Run bootstrap if post-checkout hook did not already bootstrap it
+    if [ ! -f "$wt_path/$MARKER_FILE" ]; then
+      copy_worktree_includes "$main_root" "$wt_path"
+      run_lifecycle_script "$main_root" "$wt_path" "$name" "setup"
+      date -u +"%Y-%m-%dT%H:%M:%SZ" > "$wt_path/$MARKER_FILE"
+    fi
+  else
+    info "Skipping setup (--setup skip)"
+  fi
+
+  success "Worktree ready at: ${BOLD}$wt_path${NC}"
+
+  case "$open_cmd" in
+    claude)
+      info "Launching Claude Code in $wt_path..."
+      (cd "$wt_path" && exec claude) ;;
+    code)
+      info "Opening VS Code in $wt_path..."
+      code "$wt_path" ;;
+    "") ;;
+    *) warn "Unknown --open target: $open_cmd" ;;
+  esac
+}
+
+find_worktree_path() {
+  local main_root="$1"
+  local target="$2"
+
+  # Direct path match
+  if [ -d "$target" ]; then
+    cd -P "$target" && pwd
+    return 0
+  fi
+
+  # Match by basename or branch name from git worktree list
+  local wt_path="" wt_branch=""
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        wt_path="${line#worktree }"
+        wt_branch="" ;;
+      branch\ *)
+        wt_branch="${line#branch refs/heads/}" ;;
+      "")
+        if [ -n "$wt_path" ] && [ "$wt_path" != "$main_root" ]; then
+          if [ "$(basename "$wt_path")" = "$target" ] || [ "$wt_branch" = "$target" ]; then
+            echo "$wt_path"
+            return 0
+          fi
+        fi
+        wt_path="" wt_branch="" ;;
+    esac
+  done < <(git -C "$main_root" worktree list --porcelain; echo "")
+
+  return 1
+}
+
+is_worktree_dirty() {
+  local wt_path="$1"
+  [ -n "$(git -C "$wt_path" status --porcelain 2>/dev/null)" ]
+}
+
+is_branch_merged() {
+  local main_root="$1"
+  local branch="$2"
+  local default_branch="$3"
+  [ -n "$branch" ] || return 1
+  [ "$branch" = "$default_branch" ] && return 1
+  git -C "$main_root" merge-base --is-ancestor "$branch" "$default_branch" 2>/dev/null
+}
+
+cmd_worktree_list() {
+  require_git_repo
+  local main_root default_branch
+  main_root="$(get_main_root)"
+  default_branch="$(get_default_branch "$main_root")"
+
+  printf "${BOLD}%-24s %-22s %-10s %-10s %-8s %s${NC}\n" "NAME" "BRANCH" "STATE" "MERGED" "SIZE" "PATH"
+  printf "%s\n" "----------------------------------------------------------------------------------------------------"
+
+  local wt_path="" wt_branch=""
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        wt_path="${line#worktree }"
+        wt_branch="(detached)" ;;
+      branch\ *)
+        wt_branch="${line#branch refs/heads/}" ;;
+      "")
+        if [ -n "$wt_path" ]; then
+          local name state merged size
+          name="$(basename "$wt_path")"
+          if [ "$wt_path" = "$main_root" ]; then
+            name="$name (main)"
+          fi
+          if is_worktree_dirty "$wt_path"; then
+            state="dirty"
+          else
+            state="clean"
+          fi
+          if [ "$wt_path" = "$main_root" ]; then
+            merged="-"
+          elif is_branch_merged "$main_root" "$wt_branch" "$default_branch"; then
+            merged="yes"
+          else
+            merged="no"
+          fi
+          size="$(du -sh "$wt_path" 2>/dev/null | awk '{print $1}')"
+          printf "%-24s %-22s %-10s %-10s %-8s %s\n" "$name" "$wt_branch" "$state" "$merged" "${size:-?}" "$wt_path"
+        fi
+        wt_path="" wt_branch="" ;;
+    esac
+  done < <(git -C "$main_root" worktree list --porcelain; echo "")
+}
+
+cmd_worktree_archive() {
+  require_git_repo
+  local target=""
+  local force=0
+  local delete_branch=0
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force|-f) force=1; shift ;;
+      --delete-branch|-d) delete_branch=1; shift ;;
+      -h|--help)
+        cat <<EOF
+Usage: bonsai worktree archive <name> [--force] [--delete-branch]
+
+Runs scripts.archive from bonsai.yaml and safely removes the git worktree.
+Refuses to delete if uncommitted changes exist unless --force is passed.
+EOF
+        return 0 ;;
+      -*) die "Unknown option: $1" ;;
+      *) target="$1"; shift ;;
+    esac
+  done
+
+  [ -n "$target" ] || die "Missing worktree name. Usage: bonsai worktree archive <name>"
+
+  local main_root wt_path
+  main_root="$(get_main_root)"
+  wt_path="$(find_worktree_path "$main_root" "$target")" || die "Worktree not found: $target"
+
+  [ "$wt_path" != "$main_root" ] || die "Cannot archive the main repository checkout."
+
+  if is_worktree_dirty "$wt_path" && [ "$force" -eq 0 ]; then
+    die "Worktree '$target' has uncommitted changes! Commit/stash first or pass --force."
+  fi
+
+  local branch_name ws_name
+  branch_name="$(git -C "$wt_path" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  ws_name="$(basename "$wt_path")"
+
+  run_lifecycle_script "$main_root" "$wt_path" "$ws_name" "archive"
+
+  if [ "$force" -eq 1 ]; then
+    git -C "$main_root" worktree remove --force "$wt_path"
+  else
+    git -C "$main_root" worktree remove "$wt_path"
+  fi
+  git -C "$main_root" worktree prune
+
+  if [ "$delete_branch" -eq 1 ] && [ -n "$branch_name" ] && [ "$branch_name" != "HEAD" ]; then
+    if [ "$force" -eq 1 ]; then
+      git -C "$main_root" branch -D "$branch_name" || true
+    else
+      git -C "$main_root" branch -d "$branch_name" || warn "Branch '$branch_name' not merged; kept locally."
+    fi
+  fi
+
+  success "Archived worktree ${BOLD}$ws_name${NC}"
+}
+
+cmd_worktree_freeze() {
+  require_git_repo
+  local target="${1:-}"
+  [ -n "$target" ] || die "Missing worktree name. Usage: bonsai worktree freeze <name>"
+
+  local main_root wt_path
+  main_root="$(get_main_root)"
+  wt_path="$(find_worktree_path "$main_root" "$target")" || die "Worktree not found: $target"
+
+  local ws_name before_size after_size
+  ws_name="$(basename "$wt_path")"
+  before_size="$(du -sh "$wt_path" 2>/dev/null | awk '{print $1}')"
+
+  info "Freezing worktree ${BOLD}$ws_name${NC} (keeping source code, dropping local build caches)..."
+  run_lifecycle_script "$main_root" "$wt_path" "$ws_name" "freeze"
+  rm -f "$wt_path/$MARKER_FILE"
+
+  after_size="$(du -sh "$wt_path" 2>/dev/null | awk '{print $1}')"
+  success "Frozen ${BOLD}$ws_name${NC} ($before_size -> $after_size). Source code untouched."
+}
+
+cmd_gc() {
+  require_git_repo
+  local dry_run=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run|-n) dry_run=1; shift ;;
+      -h|--help)
+        cat <<EOF
+Usage: bonsai gc [--dry-run]
+
+Cleans up merged & clean worktrees, prunes git worktree metadata,
+and runs scripts.gc from bonsai.yaml (e.g. stale simulators / orphan DerivedData).
+EOF
+        return 0 ;;
+      *) die "Unknown option: $1" ;;
+    esac
+  done
+
+  local main_root default_branch
+  main_root="$(get_main_root)"
+  default_branch="$(get_default_branch "$main_root")"
+
+  local cleaned=0
+  local wt_path="" wt_branch=""
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        wt_path="${line#worktree }"
+        wt_branch="" ;;
+      branch\ *)
+        wt_branch="${line#branch refs/heads/}" ;;
+      "")
+        if [ -n "$wt_path" ] && [ "$wt_path" != "$main_root" ]; then
+          if ! is_worktree_dirty "$wt_path" && is_branch_merged "$main_root" "$wt_branch" "$default_branch"; then
+            local ws_name
+            ws_name="$(basename "$wt_path")"
+            if [ "$dry_run" -eq 1 ]; then
+              info "[dry-run] Would archive merged & clean worktree: $ws_name ($wt_branch)"
+            else
+              info "Archiving merged & clean worktree: $ws_name ($wt_branch)"
+              run_lifecycle_script "$main_root" "$wt_path" "$ws_name" "archive"
+              git -C "$main_root" worktree remove "$wt_path"
+              git -C "$main_root" branch -d "$wt_branch" >/dev/null 2>&1 || true
+            fi
+            cleaned=$((cleaned + 1))
+          fi
+        fi
+        wt_path="" wt_branch="" ;;
+    esac
+  done < <(git -C "$main_root" worktree list --porcelain; echo "")
+
+  if [ "$dry_run" -eq 0 ]; then
+    git -C "$main_root" worktree prune
+    run_lifecycle_script "$main_root" "$main_root" "main" "gc"
+    success "GC complete: archived $cleaned merged worktree(s)."
+  else
+    info "[dry-run] Found $cleaned merged & clean worktree(s) eligible for cleanup."
+  fi
+}
+
+cmd_doctor() {
+  require_git_repo
+  local main_root free_gb min_gb
+  main_root="$(get_main_root)"
+  free_gb="$(get_free_disk_gb "$main_root")"
+  min_gb="$(yaml_get "$main_root/bonsai.yaml" "" "disk_min_gb")"
+  min_gb="${min_gb:-$DEFAULT_MIN_DISK_GB}"
+
+  printf "${BOLD}bonsai doctor (v%s)${NC}\n\n" "$VERSION"
+  success "Git repo root: $main_root"
+
+  if [ -f "$main_root/bonsai.yaml" ]; then
+    local plat
+    plat="$(yaml_get "$main_root/bonsai.yaml" "" "platform")"
+    success "bonsai.yaml found (platform: ${plat:-unspecified})"
+  else
+    warn "bonsai.yaml not found (run 'bonsai init')"
+  fi
+
+  if [ -f "$main_root/.git/hooks/post-checkout" ] && grep -q "bonsai post-checkout" "$main_root/.git/hooks/post-checkout"; then
+    success "Git post-checkout hook installed (Claude Code Desktop compatible)"
+  else
+    warn "Git post-checkout hook not installed (run 'bonsai init')"
+  fi
+
+  if [ -f "$main_root/.worktreeinclude" ]; then
+    success ".worktreeinclude found"
+  else
+    info ".worktreeinclude not present (optional)"
+  fi
+
+  if [ "$free_gb" -ge "$min_gb" ]; then
+    success "Free disk space: ${free_gb} GB (threshold: ${min_gb} GB)"
+  else
+    warn "Low disk space: ${free_gb} GB (threshold: ${min_gb} GB) — consider 'bonsai gc'"
+  fi
+
+  if command -v claude >/dev/null 2>&1; then
+    success "claude CLI found: $(command -v claude)"
+  else
+    info "claude CLI not in PATH (fine if using Claude Code Desktop)"
+  fi
+}
+
+usage() {
+  cat <<EOF
+${BOLD}bonsai${NC} v$VERSION — Lightweight Git Worktree, Shared Cache & Mobile Sim Manager
+
+${BOLD}USAGE${NC}
+  bonsai init [--stack ios|android|backend] [--force]
+  bonsai worktree create <name> [--from <base>] [--setup run|skip] [--open claude|code]
+  bonsai worktree list
+  bonsai worktree archive <name> [--force] [--delete-branch]
+  bonsai worktree freeze <name>
+  bonsai cache bootstrap [--force]
+  bonsai sim <start|stop|delete|list|clean|install-viewer> [options]
+  bonsai ui <devices|snapshot|tap|type|swipe|screenshot|open-url> [options]
+  bonsai gc [--dry-run]
+  bonsai doctor
+  bonsai version
+
+${BOLD}NOTES${NC}
+  - Uses repo-level bonsai.yaml (inspired by orca.dev) for stack adapters.
+  - Installs a standard Git post-checkout hook so worktrees created from
+    Claude Code Desktop are bootstrapped without Claude Code hooks.
+EOF
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Main dispatch
+# ─────────────────────────────────────────────────────────────────────────────
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+
+  case "$cmd" in
+    init) cmd_init "$@" ;;
+    worktree|wt)
+      local sub="${1:-}"
+      shift || true
+      case "$sub" in
+        create|add)   cmd_worktree_create "$@" ;;
+        list|ls)      cmd_worktree_list "$@" ;;
+        archive|rm)   cmd_worktree_archive "$@" ;;
+        freeze)       cmd_worktree_freeze "$@" ;;
+        *)            die "Unknown worktree subcommand '$sub'. Use: create | list | archive | freeze" ;;
+      esac ;;
+    cache)
+      local sub="${1:-}"
+      shift || true
+      case "$sub" in
+        bootstrap)    cmd_cache_bootstrap "$@" ;;
+        *)            die "Unknown cache subcommand '$sub'. Use: bootstrap" ;;
+      esac ;;
+    sim)
+      command -v python3 >/dev/null 2>&1 || die "python3 is required for 'bonsai sim'."
+      exec python3 "$BONSAI_HOME/lib/bonsai-sim.py" "$@" ;;
+    ui)
+      command -v python3 >/dev/null 2>&1 || die "python3 is required for 'bonsai ui'."
+      exec python3 "$BONSAI_HOME/lib/bonsai-ui.py" "$@" ;;
+    gc) cmd_gc "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    version|-v|--version) echo "bonsai $VERSION" ;;
+    ""|-h|--help|help) usage ;;
+    *) die "Unknown command '$cmd'. Run 'bonsai --help'." ;;
+  esac
+}
+
+main "$@"

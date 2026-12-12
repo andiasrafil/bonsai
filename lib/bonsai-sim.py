@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""
+bonsai-sim — Zero-dependency unified lightweight Simulator / Emulator manager
+for iOS (xcrun simctl + optional SlimSim viewer) and Android (emulator CLI +
+read-only snapshots + port isolation + display size/DPI customization).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+STATE_FILE = Path.home() / ".cache" / "bonsai" / "sims.json"
+SLIMSIM_BIN = Path.home() / ".local" / "share" / "bonsai" / "bin" / "slimsim"
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"✗ {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def info(msg: str) -> None:
+    print(f"▸ {msg}")
+
+
+def ok(msg: str) -> None:
+    print(f"✓ {msg}")
+
+
+def find_android_tool(name: str) -> Optional[str]:
+    found = shutil.which(name)
+    if found:
+        return found
+    sdk_roots = [
+        os.environ.get("ANDROID_HOME", ""),
+        os.environ.get("ANDROID_SDK_ROOT", ""),
+        str(Path.home() / "Library" / "Android" / "sdk"),
+    ]
+    sub_dirs = ["platform-tools", "emulator", "cmdline-tools/latest/bin"]
+    for root in sdk_roots:
+        if not root:
+            continue
+        for sd in sub_dirs:
+            candidate = Path(root) / sd / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return None
+
+
+def run_cmd(cmd: List[str], check: bool = True) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, check=check, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except FileNotFoundError:
+        die(f"Required tool not found: {cmd[0]}")
+    except subprocess.CalledProcessError as exc:
+        err = (exc.stderr or exc.stdout or "").strip()
+        die(f"Command failed ({' '.join(cmd)}): {err}")
+
+
+def load_state() -> Dict[str, Any]:
+    if not STATE_FILE.exists():
+        return {"instances": {}}
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {"instances": {}}
+
+
+def save_state(state: Dict[str, Any]) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def list_ios_devices() -> List[Dict[str, Any]]:
+    res = run_cmd(["xcrun", "simctl", "list", "devices", "available", "--json"], check=False)
+    if res.returncode != 0 or not res.stdout:
+        return []
+    data = json.loads(res.stdout)
+    out: List[Dict[str, Any]] = []
+    for runtime, devs in data.get("devices", {}).items():
+        if "iOS" not in runtime:
+            continue
+        for d in devs:
+            if d.get("isAvailable", True):
+                item = dict(d)
+                item["runtime"] = runtime
+                out.append(item)
+    return out
+
+
+def find_or_create_ios_sim(workspace: str, device_hint: Optional[str]) -> Dict[str, Any]:
+    sim_name = f"bonsai-{workspace}"
+    devices = list_ios_devices()
+    if not devices:
+        die("No available iOS simulator runtimes found via 'xcrun simctl list devices available'.")
+
+    # Reuse existing workspace simulator if present
+    for d in devices:
+        if d["name"] == sim_name:
+            return d
+
+    # Find a base iPhone device to clone (much faster than creating from scratch)
+    preferred = device_hint or "iPhone"
+    base = None
+    for d in devices:
+        if preferred.lower() in d["name"].lower() and not d["name"].startswith("bonsai-"):
+            base = d
+            break
+    if not base:
+        base = devices[0]
+
+    info(f"Cloning iOS simulator '{base['name']}' -> '{sim_name}'...")
+    res = run_cmd(["xcrun", "simctl", "clone", base["udid"], sim_name])
+    new_udid = res.stdout.strip().splitlines()[-1].strip()
+    return {"udid": new_udid, "name": sim_name, "runtime": base["runtime"], "state": "Shutdown"}
+
+
+def allocate_android_port(state: Dict[str, Any]) -> int:
+    used = {
+        int(v["port"])
+        for v in state.get("instances", {}).values()
+        if v.get("platform") == "android" and v.get("port")
+    }
+    adb = find_android_tool("adb")
+    if adb:
+        res = run_cmd([adb, "devices"], check=False)
+        for line in (res.stdout or "").splitlines():
+            if line.startswith("emulator-"):
+                try:
+                    used.add(int(line.split()[0].split("-")[1]))
+                except (IndexError, ValueError):
+                    pass
+    port = 5554
+    while port in used:
+        port += 2
+    return port
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Commands
+# ─────────────────────────────────────────────────────────────────────────────
+
+def detect_repo_platform() -> Optional[str]:
+    """Read 'platform:' from bonsai.yaml in the current git repo (main or linked worktree)."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+        )
+        common = Path(res.stdout.strip())
+        if not common.is_absolute():
+            common = (Path.cwd() / common).resolve()
+        cfg = common.parent / "bonsai.yaml"
+        if not cfg.exists():
+            return None
+        for line in cfg.read_text(encoding="utf-8").splitlines():
+            stripped = line.split("#", 1)[0].strip()
+            if stripped.startswith("platform:"):
+                val = stripped.split(":", 1)[1].strip().strip("\"'").lower()
+                if val in ("ios", "android", "backend"):
+                    return val
+    except Exception:
+        return None
+    return None
+
+
+def cmd_start(args: argparse.Namespace) -> None:
+    state = load_state()
+    ws = args.workspace
+    platform = args.platform or detect_repo_platform() or "ios"
+
+    if platform == "backend":
+        info("Repo platform is 'backend' — no mobile simulator/emulator needed.")
+        return
+
+    if platform == "ios":
+        if args.dry_run:
+            info(f"[dry-run] Would clone/reuse iOS simulator 'bonsai-{ws}' (device={args.device or 'iPhone'})")
+            info(f"[dry-run] xcrun simctl boot <udid> (headless={args.headless})")
+            return
+
+        sim = find_or_create_ios_sim(ws, args.device)
+        udid = sim["udid"]
+        if sim.get("state") != "Booted":
+            info(f"Booting iOS simulator {sim['name']} ({udid})...")
+            run_cmd(["xcrun", "simctl", "boot", udid], check=False)
+            run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"])
+
+        if not args.headless:
+            if SLIMSIM_BIN.exists():
+                info(f"Launching SlimSim viewer (scale={args.window_scale})...")
+                subprocess.Popen([str(SLIMSIM_BIN), "--udid", udid, "--scale", str(args.window_scale)])
+            else:
+                info("SlimSim viewer not installed; running headless (or pass 'open -a Simulator').")
+
+        state["instances"][ws] = {
+            "platform": "ios",
+            "target": udid,
+            "name": sim["name"],
+            "headless": args.headless,
+            "window_scale": args.window_scale,
+            "worktree_path": os.environ.get("BONSAI_WORKTREE_PATH", ""),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        save_state(state)
+        ok(f"iOS simulator ready: {sim['name']}  target={udid}")
+        return
+
+    # Android
+    emulator_bin = find_android_tool("emulator")
+    adb_bin = find_android_tool("adb")
+    if not args.dry_run and (not emulator_bin or not adb_bin):
+        die("Android 'emulator' and 'adb' tools are required (check ANDROID_HOME or ~/Library/Android/sdk).")
+
+    avd = args.avd
+    if not avd and not args.dry_run and emulator_bin:
+        res = run_cmd([emulator_bin, "-list-avds"], check=False)
+        avds = [l.strip() for l in (res.stdout or "").splitlines() if l.strip()]
+        if not avds:
+            die("No Android AVDs found. Create one base AVD first (e.g. bonsai_base_api35).")
+        avd = avds[0]
+    avd = avd or "bonsai_base_api35"
+
+    port = allocate_android_port(state)
+    target = f"emulator-{port}"
+    cmd = [
+        emulator_bin or "emulator",
+        "-avd", avd,
+        "-port", str(port),
+        "-read-only",
+        "-no-audio",
+        "-no-boot-anim",
+        "-no-metrics",
+        "-memory", str(args.memory),
+        "-cores", str(args.cores),
+    ]
+    if args.headless:
+        cmd.append("-no-window")
+    if args.snapshot:
+        cmd.extend(["-snapshot", args.snapshot])
+
+    if args.dry_run:
+        print("[dry-run]", " ".join(cmd))
+        if args.display_size:
+            print(f"[dry-run] adb -s {target} shell wm size {args.display_size}")
+        if args.display_dpi:
+            print(f"[dry-run] adb -s {target} shell wm density {args.display_dpi}")
+        return
+
+    info(f"Starting lightweight Android emulator {target} (avd={avd}, ram={args.memory}MB, cores={args.cores})...")
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # Wait briefly for adb device registration
+    if adb_bin:
+        run_cmd([adb_bin, "-s", target, "wait-for-device"], check=False)
+        if args.disable_animations:
+            for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+                run_cmd([adb_bin, "-s", target, "shell", "settings", "put", "global", key, "0"], check=False)
+        if args.display_size:
+            run_cmd([adb_bin, "-s", target, "shell", "wm", "size", args.display_size], check=False)
+        if args.display_dpi:
+            run_cmd([adb_bin, "-s", target, "shell", "wm", "density", str(args.display_dpi)], check=False)
+
+    state["instances"][ws] = {
+        "platform": "android",
+        "target": target,
+        "port": port,
+        "avd": avd,
+        "headless": args.headless,
+        "display_size": args.display_size,
+        "display_dpi": args.display_dpi,
+        "worktree_path": os.environ.get("BONSAI_WORKTREE_PATH", ""),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    save_state(state)
+    ok(f"Android emulator ready: {target} (avd={avd})")
+
+
+def cmd_stop(args: argparse.Namespace) -> None:
+    state = load_state()
+    inst = state.get("instances", {}).get(args.workspace)
+    if not inst:
+        die(f"No managed simulator/emulator recorded for workspace '{args.workspace}'.")
+
+    if inst["platform"] == "ios":
+        run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
+        ok(f"Stopped iOS simulator {inst['name']} ({inst['target']})")
+    else:
+        adb = find_android_tool("adb")
+        if adb:
+            run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
+        ok(f"Stopped Android emulator {inst['target']}")
+
+
+def cmd_delete(args: argparse.Namespace) -> None:
+    state = load_state()
+    inst = state.get("instances", {}).pop(args.workspace, None)
+    if not inst:
+        die(f"No managed simulator/emulator recorded for workspace '{args.workspace}'.")
+
+    if inst["platform"] == "ios":
+        run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
+        run_cmd(["xcrun", "simctl", "delete", inst["target"]], check=False)
+        ok(f"Deleted iOS simulator {inst['name']} ({inst['target']})")
+    else:
+        adb = find_android_tool("adb")
+        if adb:
+            run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
+        ok(f"Removed Android emulator entry {inst['target']}")
+
+    save_state(state)
+
+
+def cmd_list(_args: argparse.Namespace) -> None:
+    state = load_state()
+    instances = state.get("instances", {})
+    print(f"{'WORKSPACE':<20} {'PLATFORM':<9} {'TARGET':<38} {'MODE':<10} {'STATUS'}")
+    print("-" * 92)
+    if not instances:
+        print("(no bonsai-managed simulators/emulators)")
+        return
+
+    ios_states = {d["udid"]: d.get("state", "Unknown") for d in list_ios_devices()}
+    adb_running = set()
+    adb = find_android_tool("adb")
+    if adb:
+        res = run_cmd([adb, "devices"], check=False)
+        for line in (res.stdout or "").splitlines()[1:]:
+            if "\tdevice" in line:
+                adb_running.add(line.split("\t")[0])
+
+    for ws, inst in instances.items():
+        mode = "headless" if inst.get("headless") else "viewer"
+        if inst["platform"] == "ios":
+            st = ios_states.get(inst["target"], "Missing")
+        else:
+            st = "Booted" if inst["target"] in adb_running else "Stopped"
+        wt = inst.get("worktree_path")
+        if wt and not Path(wt).exists():
+            st = f"{st} (stale)"
+        print(f"{ws:<20} {inst['platform']:<9} {inst['target']:<38} {mode:<10} {st}")
+
+
+def cmd_clean(args: argparse.Namespace) -> None:
+    state = load_state()
+    instances = state.get("instances", {})
+    to_remove: List[str] = []
+
+    for ws, inst in instances.items():
+        wt = inst.get("worktree_path")
+        if wt and not Path(wt).exists():
+            to_remove.append(ws)
+
+    for ws in to_remove:
+        inst = instances[ws]
+        if args.dry_run:
+            info(f"[dry-run] Would delete stale {inst['platform']} sim for '{ws}' ({inst['target']})")
+            continue
+        if inst["platform"] == "ios":
+            run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
+            run_cmd(["xcrun", "simctl", "delete", inst["target"]], check=False)
+        else:
+            adb = find_android_tool("adb")
+            if adb:
+                run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
+        instances.pop(ws, None)
+        ok(f"Cleaned stale sim for '{ws}'")
+
+    if not args.dry_run:
+        save_state(state)
+        if shutil.which("xcrun"):
+            run_cmd(["xcrun", "simctl", "delete", "unavailable"], check=False)
+        ok(f"Simulator clean complete ({len(to_remove)} stale instance(s) removed).")
+
+
+def cmd_install_viewer(args: argparse.Namespace) -> None:
+    src = Path(args.source).resolve()
+    if not (src / "Package.swift").exists():
+        die(f"No Package.swift found at {src}. Point --source to your Swift SlimSim directory.")
+    info(f"Building lightweight iOS viewer locally from {src}...")
+    run_cmd(["swift", "build", "-c", "release", "--package-path", str(src)])
+    bin_dir = src / ".build" / "release"
+    candidates = [p for p in bin_dir.iterdir() if p.is_file() and os.access(p, os.X_OK) and not p.name.endswith(".dSYM")]
+    if not candidates:
+        die(f"No executable binary found in {bin_dir}")
+    SLIMSIM_BIN.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(candidates[0], SLIMSIM_BIN)
+    ok(f"Installed local viewer -> {SLIMSIM_BIN}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="bonsai sim", description="Unified lightweight Simulator/Emulator manager (iOS & Android)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sp_start = sub.add_parser("start", help="Start/boot a lightweight simulator or emulator for a workspace")
+    sp_start.add_argument("workspace", help="Workspace / worktree name")
+    sp_start.add_argument("--platform", "-p", choices=["ios", "android"], default=None,
+                          help="Override platform (default: auto-read from bonsai.yaml)")
+    sp_start.add_argument("--device", help="iOS base device name hint (e.g. 'iPhone 16')")
+    sp_start.add_argument("--avd", help="Android base AVD name")
+    sp_start.add_argument("--snapshot", help="Android snapshot name for fast read-only boot")
+    sp_start.add_argument("--headless", action="store_true", help="Run headless (ideal for Talos QA)")
+    sp_start.add_argument("--memory", type=int, default=2048, help="Android RAM limit in MB (default: 2048)")
+    sp_start.add_argument("--cores", type=int, default=2, help="Android CPU cores (default: 2)")
+    sp_start.add_argument("--display-size", help="Android display resolution override (e.g. 720x1280)")
+    sp_start.add_argument("--display-dpi", type=int, help="Android display DPI override (e.g. 320)")
+    sp_start.add_argument("--window-scale", type=float, default=0.5, help="iOS SlimSim window scale (default: 0.5)")
+    sp_start.add_argument("--disable-animations", action="store_true", default=True)
+    sp_start.add_argument("--dry-run", action="store_true")
+    sp_start.set_defaults(func=cmd_start)
+
+    sp_stop = sub.add_parser("stop", help="Stop simulator/emulator for a workspace")
+    sp_stop.add_argument("workspace")
+    sp_stop.set_defaults(func=cmd_stop)
+
+    sp_del = sub.add_parser("delete", help="Stop and delete simulator/emulator for a workspace")
+    sp_del.add_argument("workspace")
+    sp_del.set_defaults(func=cmd_delete)
+
+    sub.add_parser("list", help="List managed simulators/emulators").set_defaults(func=cmd_list)
+
+    sp_clean = sub.add_parser("clean", help="Clean up stale simulators/emulators")
+    sp_clean.add_argument("--dry-run", "-n", action="store_true")
+    sp_clean.set_defaults(func=cmd_clean)
+
+    sp_inst = sub.add_parser("install-viewer", help="Build SlimSim viewer locally from Swift source (zero Gatekeeper)")
+    sp_inst.add_argument("--source", required=True, help="Path to local Swift package directory")
+    sp_inst.set_defaults(func=cmd_install_viewer)
+
+    return p
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
