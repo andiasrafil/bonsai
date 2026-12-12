@@ -433,10 +433,11 @@ EOF
     fi
   fi
 
-  local wt_base wt_path branch_name branch_prefix
+  local wt_base wt_path safe_dir branch_name branch_prefix
   wt_base="$(resolve_worktree_dir "$main_root")"
   mkdir -p "$wt_base"
-  wt_path="$wt_base/$name"
+  safe_dir="${name//\//-}"
+  wt_path="$wt_base/$safe_dir"
   branch_prefix="$(config_get "$main_root" "" "branch_prefix")"
   branch_name="${branch_prefix}${name}"
 
@@ -725,10 +726,14 @@ cmd_doctor() {
 
   if [ -f "$main_root/bonsai.yaml" ]; then
     local plat
-    plat="$(yaml_get "$main_root/bonsai.yaml" "" "platform")"
+    plat="$(config_get "$main_root" "" "platform")"
     success "bonsai.yaml found (platform: ${plat:-unspecified})"
   else
     warn "bonsai.yaml not found (run 'bonsai init')"
+  fi
+
+  if [ -f "$main_root/bonsai.local.yaml" ]; then
+    success "bonsai.local.yaml active (personal overrides enabled)"
   fi
 
   if [ -f "$main_root/.git/hooks/post-checkout" ] && grep -q "bonsai post-checkout" "$main_root/.git/hooks/post-checkout"; then

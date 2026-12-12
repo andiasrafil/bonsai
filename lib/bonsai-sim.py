@@ -212,6 +212,14 @@ def cmd_start(args: argparse.Namespace) -> None:
     if not args.dry_run and (not emulator_bin or not adb_bin):
         die("Android 'emulator' and 'adb' tools are required (check ANDROID_HOME or ~/Library/Android/sdk).")
 
+    # Idempotency: reuse already-running emulator for this workspace
+    existing = state.get("instances", {}).get(ws)
+    if existing and existing.get("platform") == "android" and not args.dry_run and adb_bin:
+        res = run_cmd([adb_bin, "devices"], check=False)
+        if f"{existing['target']}\tdevice" in (res.stdout or ""):
+            ok(f"Android emulator already running for '{ws}': {existing['target']}")
+            return
+
     if not avd and not args.dry_run and emulator_bin:
         res = run_cmd([emulator_bin, "-list-avds"], check=False)
         avds = [l.strip() for l in (res.stdout or "").splitlines() if l.strip()]

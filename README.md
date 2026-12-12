@@ -1,5 +1,8 @@
 # bonsai 🪴
 
+[![CI](https://github.com/andiasrafil/bonsai/actions/workflows/ci.yml/badge.svg)](https://github.com/andiasrafil/bonsai/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 **Lightweight Git worktrees, shared caches, mobile simulators, and unified accessibility UI automation for parallel AI coding sessions.**
 
 Zero external dependencies (pure Bash + Python 3 stdlib + native Git, Xcode, and Android SDK tools). Designed to work seamlessly with **Claude Code Desktop**, **Claude Code CLI**, **VS Code**, and any other coding agent—**without requiring Claude Code hooks**.

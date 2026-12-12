@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  e2e:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Static syntax checks
+        run: |
+          bash -n bin/bonsai install.sh templates/*/scripts/*.sh tests/*.sh
+          python3 -m py_compile lib/bonsai_config.py lib/bonsai-sim.py lib/bonsai-ui.py
+          swiftc -parse drivers/ios-xctest/BonsaiUIDriverTests.swift
+
+      - name: Run full E2E suite (iOS, Android, Backend)
+        run: ./tests/run-all.sh
