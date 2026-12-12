@@ -24,6 +24,182 @@ from bonsai_config import load_config
 STATE_FILE = Path.home() / ".cache" / "bonsai" / "sims.json"
 SLIMSIM_BIN = Path.home() / ".local" / "share" / "bonsai" / "bin" / "slimsim"
 
+# Curated non-essential iOS Simulator background daemons grouped by category.
+# Never touches SpringBoard, BackBoard, XCTest, accessibility, or core networking.
+SLIM_DAEMON_GROUPS: Dict[str, List[str]] = {
+    "siri": [
+        "com.apple.assistantd",
+        "com.apple.assistant_service",
+        "com.apple.siriactionsd",
+        "com.apple.siriknowledged",
+        "com.apple.SiriTTSTrainingAgent",
+        "com.apple.voiced",
+        "com.apple.TrialArchivingService",
+    ],
+    "spotlight": [
+        "com.apple.corespotlightd",
+        "com.apple.spotlightknowledged",
+        "com.apple.spotlightknowledged.updater",
+        "com.apple.suggestd",
+        "com.apple.duetexpertd",
+        "com.apple.knowledge-agent",
+        "com.apple.ContextStoreAgent",
+    ],
+    "photos": [
+        "com.apple.photoanalysisd",
+        "com.apple.mediaanalysisd",
+        "com.apple.assetsd",
+        "com.apple.cloudphotod",
+    ],
+    "icloud": [
+        "com.apple.cloudd",
+        "com.apple.bird",
+        "com.apple.apsd.sim",
+        "com.apple.syncdefaultsd",
+        "com.apple.protectedcloudstorage.protectedcloudkeysyncing",
+        "com.apple.familycircled",
+    ],
+    "health": [
+        "com.apple.healthd",
+        "com.apple.healthappd",
+        "com.apple.fitnesscoachingd",
+    ],
+    "media": [
+        "com.apple.itunescloudd",
+        "com.apple.itunesstored",
+        "com.apple.mediaremoted",
+        "com.apple.Music.MPMusicPlayerApplicationControllerInternal",
+        "com.apple.newsd",
+        "com.apple.bookassetd",
+    ],
+    "weather": [
+        "com.apple.weatherd",
+        "com.apple.stocksd",
+    ],
+    "telemetry": [
+        "com.apple.analyticsd",
+        "com.apple.diagnosticd",
+        "com.apple.osanalytics.osanalyticshelper",
+        "com.apple.CrashReporterSupportHelper",
+        "com.apple.ReportCrash",
+        "com.apple.symptomsd",
+        "com.apple.parsec-fbf",
+    ],
+    "maps": [
+        "com.apple.geod",
+        "com.apple.navd",
+        "com.apple.routined",
+    ],
+}
+
+# Curated non-essential Android Emulator background packages grouped by category.
+# Never touches SystemUI, WebView, InputMethod, or core Android runtime.
+ANDROID_SLIM_GROUPS: Dict[str, List[str]] = {
+    "assistant": [
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.as",
+        "com.google.android.as.oss",
+    ],
+    "photos": [
+        "com.google.android.apps.photos",
+    ],
+    "media": [
+        "com.google.android.youtube",
+        "com.google.android.apps.youtube.music",
+        "com.google.android.videos",
+        "com.google.android.apps.books",
+        "com.google.android.apps.magazines",
+    ],
+    "maps": [
+        "com.google.android.apps.maps",
+    ],
+    "productivity": [
+        "com.google.android.apps.docs",
+        "com.google.android.calendar",
+        "com.google.android.gm",
+        "com.google.android.keep",
+    ],
+    "wellbeing": [
+        "com.google.android.apps.wellbeing",
+    ],
+    "telemetry": [
+        "com.google.android.feedback",
+        "com.google.android.partnersetup",
+        "com.google.android.onetimeinitializer",
+    ],
+}
+
+
+def resolve_slim_items(platform: str, keep_csv: Optional[str], custom_list_path: Optional[str]) -> List[str]:
+    if custom_list_path:
+        p = Path(custom_list_path).expanduser()
+        if not p.exists():
+            die(f"Custom slim list not found: {p}")
+        return [
+            line.split("#", 1)[0].strip()
+            for line in p.read_text(encoding="utf-8").splitlines()
+            if line.split("#", 1)[0].strip()
+        ]
+
+    groups = SLIM_DAEMON_GROUPS if platform == "ios" else ANDROID_SLIM_GROUPS
+    keep = {g.strip().lower() for g in (keep_csv or "").split(",") if g.strip()}
+    items: List[str] = []
+    for group, services in groups.items():
+        if group in keep:
+            continue
+        items.extend(services)
+    return items
+
+
+def apply_android_slim(target: str, enable: bool, packages: List[str], dry_run: bool) -> None:
+    action = "disable-user --user 0" if enable else "enable"
+    anim_val = "0" if enable else "1"
+    verb = "Slimming" if enable else "Restoring"
+
+    if dry_run:
+        info(f"[dry-run] {verb} Android emulator {target}: pm {action} on {len(packages)} packages + animations={anim_val}")
+        return
+
+    adb_bin = find_android_tool("adb")
+    if not adb_bin:
+        die("Android 'adb' is required for Android slimming.")
+
+    info(f"{verb} Android emulator {target} ({len(packages)} packages)...")
+    for pkg in packages:
+        if enable:
+            run_cmd([adb_bin, "-s", target, "shell", "pm", "disable-user", "--user", "0", pkg], check=False)
+        else:
+            run_cmd([adb_bin, "-s", target, "shell", "pm", "enable", pkg], check=False)
+
+    for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        run_cmd([adb_bin, "-s", target, "shell", "settings", "put", "global", key, anim_val], check=False)
+
+    ok(f"{'Slimmed' if enable else 'Restored'} Android emulator {target} ({len(packages)} packages, animations={anim_val})")
+
+
+def apply_slim_to_udid(udid: str, enable: bool, daemons: List[str], reboot: bool, dry_run: bool) -> None:
+    action = "disable" if enable else "enable"
+    verb = "Slimming" if enable else "Restoring"
+    if dry_run:
+        info(f"[dry-run] {verb} iOS simulator {udid}: {action} {len(daemons)} non-essential daemons")
+        if reboot:
+            info(f"[dry-run] xcrun simctl shutdown {udid} && xcrun simctl boot {udid}")
+        return
+
+    info(f"{verb} iOS simulator {udid} ({action} {len(daemons)} daemons)...")
+    # Simulator must be booted for `simctl spawn ... launchctl`
+    run_cmd(["xcrun", "simctl", "boot", udid], check=False)
+    for svc in daemons:
+        run_cmd(["xcrun", "simctl", "spawn", udid, "launchctl", action, f"system/{svc}"], check=False)
+
+    if reboot:
+        info(f"Rebooting simulator {udid} to apply launchd overrides...")
+        run_cmd(["xcrun", "simctl", "shutdown", udid], check=False)
+        run_cmd(["xcrun", "simctl", "boot", udid], check=False)
+        run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"])
+
+    ok(f"{'Slimmed' if enable else 'Restored'} iOS simulator {udid} ({len(daemons)} daemons {action}d)")
+
 
 def die(msg: str, code: int = 1) -> None:
     print(f"✗ {msg}", file=sys.stderr)
@@ -173,11 +349,17 @@ def cmd_start(args: argparse.Namespace) -> None:
     display_dpi = args.display_dpi if args.display_dpi is not None else sim_cfg.get("display_dpi")
     window_scale = args.window_scale if args.window_scale is not None else float(sim_cfg.get("window_scale", 0.5))
     viewer_bin = Path(str(sim_cfg.get("viewer_bin", SLIMSIM_BIN))).expanduser()
+    slim_enabled = True if args.slim else bool(sim_cfg.get("slim", False))
+    slim_keep = args.slim_keep or (str(sim_cfg.get("slim_keep")) if sim_cfg.get("slim_keep") else None)
+    slim_list = str(sim_cfg.get("slim_list")) if sim_cfg.get("slim_list") else None
 
     if platform == "ios":
         if args.dry_run:
             info(f"[dry-run] Would clone/reuse iOS simulator 'bonsai-{ws}' (device={device or 'iPhone'})")
-            info(f"[dry-run] xcrun simctl boot <udid> (headless={headless}, scale={window_scale})")
+            info(f"[dry-run] xcrun simctl boot <udid> (headless={headless}, scale={window_scale}, slim={slim_enabled})")
+            if slim_enabled:
+                daemons = resolve_slim_items("ios", slim_keep, slim_list)
+                apply_slim_to_udid("<udid>", True, daemons, reboot=True, dry_run=True)
             return
 
         sim = find_or_create_ios_sim(ws, device)
@@ -186,6 +368,10 @@ def cmd_start(args: argparse.Namespace) -> None:
             info(f"Booting iOS simulator {sim['name']} ({udid})...")
             run_cmd(["xcrun", "simctl", "boot", udid], check=False)
             run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"])
+
+        if slim_enabled and not state.get("instances", {}).get(state_key, {}).get("slimmed"):
+            daemons = resolve_slim_items("ios", slim_keep, slim_list)
+            apply_slim_to_udid(udid, True, daemons, reboot=True, dry_run=False)
 
         if not headless:
             if viewer_bin.exists():
@@ -200,6 +386,7 @@ def cmd_start(args: argparse.Namespace) -> None:
             "target": udid,
             "name": sim["name"],
             "headless": headless,
+            "slimmed": slim_enabled,
             "window_scale": window_scale,
             "worktree_path": os.environ.get("BONSAI_WORKTREE_PATH", ""),
             "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -254,6 +441,9 @@ def cmd_start(args: argparse.Namespace) -> None:
             print(f"[dry-run] adb -s {target} shell wm size {display_size}")
         if display_dpi:
             print(f"[dry-run] adb -s {target} shell wm density {display_dpi}")
+        if slim_enabled:
+            pkgs = resolve_slim_items("android", slim_keep, slim_list)
+            apply_android_slim(target, True, pkgs, dry_run=True)
         return
 
     info(f"Starting lightweight Android emulator {target} (avd={avd}, ram={memory}MB, cores={cores})...")
@@ -269,6 +459,9 @@ def cmd_start(args: argparse.Namespace) -> None:
             run_cmd([adb_bin, "-s", target, "shell", "wm", "size", str(display_size)], check=False)
         if display_dpi:
             run_cmd([adb_bin, "-s", target, "shell", "wm", "density", str(display_dpi)], check=False)
+        if slim_enabled:
+            pkgs = resolve_slim_items("android", slim_keep, slim_list)
+            apply_android_slim(target, True, pkgs, dry_run=False)
 
     state["instances"][state_key] = {
         "workspace": ws,
@@ -399,6 +592,59 @@ def cmd_clean(args: argparse.Namespace) -> None:
         ok(f"Simulator clean complete ({len(to_remove)} stale instance(s) removed).")
 
 
+def cmd_slim(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    sim_cfg = cfg.get("sim") if isinstance(cfg.get("sim"), dict) else {}
+    keep = args.keep or (str(sim_cfg.get("slim_keep")) if sim_cfg.get("slim_keep") else None)
+    custom_list = args.list_file or (str(sim_cfg.get("slim_list")) if sim_cfg.get("slim_list") else None)
+
+    if args.action == "groups":
+        print("iOS daemon groups (launchctl):")
+        for grp, svcs in SLIM_DAEMON_GROUPS.items():
+            print(f"  {grp:<14} {len(svcs)} services")
+        print("\nAndroid package groups (adb pm disable-user):")
+        for grp, pkgs in ANDROID_SLIM_GROUPS.items():
+            print(f"  {grp:<14} {len(pkgs)} packages")
+        return
+
+    if not args.target:
+        die("Missing target workspace, iOS UDID, or Android serial. Usage: bonsai sim slim on|off <target>")
+
+    state = load_state()
+    target = args.target
+    platform = args.platform
+    state_key = None
+
+    if not platform:
+        if target.startswith("emulator-"):
+            platform = "android"
+        else:
+            keys = find_instance_keys(state, target, None)
+            if keys:
+                state_key = keys[0]
+                platform = state["instances"][state_key]["platform"]
+                target = state["instances"][state_key]["target"]
+            else:
+                platform = sim_cfg.get("platform") or "ios"
+    else:
+        keys = find_instance_keys(state, target, platform)
+        if keys:
+            state_key = keys[0]
+            target = state["instances"][state_key]["target"]
+
+    items = resolve_slim_items(platform, keep, custom_list)
+    enable_slim = args.action == "on"
+
+    if platform == "ios":
+        apply_slim_to_udid(target, enable_slim, items, reboot=not args.no_reboot, dry_run=args.dry_run)
+    else:
+        apply_android_slim(target, enable_slim, items, dry_run=args.dry_run)
+
+    if state_key and not args.dry_run:
+        state["instances"][state_key]["slimmed"] = enable_slim
+        save_state(state)
+
+
 def cmd_install_viewer(args: argparse.Namespace) -> None:
     src = Path(args.source).resolve()
     if not (src / "Package.swift").exists():
@@ -431,6 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_start.add_argument("--display-size", help="Android display resolution override (e.g. 720x1280)")
     sp_start.add_argument("--display-dpi", type=int, default=None, help="Android display DPI override (e.g. 320)")
     sp_start.add_argument("--window-scale", type=float, default=None, help="iOS viewer window scale (default: 0.5 or sim.window_scale)")
+    sp_start.add_argument("--slim", action="store_true", help="Disable non-essential iOS daemons (simslim-style) to cut RAM ~4GB -> ~1GB")
+    sp_start.add_argument("--slim-keep", help="Comma-separated daemon groups to keep enabled (e.g. photos,icloud)")
     sp_start.add_argument("--disable-animations", action="store_true", default=True)
     sp_start.add_argument("--dry-run", action="store_true")
     sp_start.set_defaults(func=cmd_start)
@@ -450,6 +698,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_clean = sub.add_parser("clean", help="Clean up stale simulators/emulators")
     sp_clean.add_argument("--dry-run", "-n", action="store_true")
     sp_clean.set_defaults(func=cmd_clean)
+
+    sp_slim = sub.add_parser("slim", help="Slim down an iOS simulator or Android emulator (on|off|groups)")
+    sp_slim.add_argument("action", choices=["on", "off", "groups"], help="'on' to slim, 'off' to restore, 'groups' to list categories")
+    sp_slim.add_argument("target", nargs="?", help="Workspace name, iOS Simulator UDID, or Android serial (e.g. emulator-5554)")
+    sp_slim.add_argument("--platform", "-p", choices=["ios", "android"], default=None, help="Override platform auto-detection")
+    sp_slim.add_argument("--keep", help="Comma-separated groups to keep enabled (e.g. photos,maps)")
+    sp_slim.add_argument("--list-file", help="Path to custom newline-separated daemon/package list")
+    sp_slim.add_argument("--no-reboot", action="store_true", help="Skip automatic iOS simulator reboot")
+    sp_slim.add_argument("--dry-run", "-n", action="store_true")
+    sp_slim.set_defaults(func=cmd_slim)
 
     sp_inst = sub.add_parser("install-viewer", help="Build SlimSim viewer locally from Swift source (zero Gatekeeper)")
     sp_inst.add_argument("--source", required=True, help="Path to local Swift package directory")

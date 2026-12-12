@@ -770,7 +770,7 @@ ${BOLD}USAGE${NC}
   bonsai worktree archive <name> [--force] [--delete-branch]
   bonsai worktree freeze <name>
   bonsai cache bootstrap [--force]
-  bonsai sim <start|stop|delete|list|clean|install-viewer> [options]
+  bonsai sim <start|stop|delete|list|clean|slim|install-viewer> [options]
   bonsai ui <devices|snapshot|tap|type|swipe|screenshot|open-url> [options]
   bonsai gc [--dry-run]
   bonsai doctor

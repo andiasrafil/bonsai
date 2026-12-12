@@ -100,6 +100,9 @@ scripts:
 #   cores: 2                   # Android CPU cores
 #   display_size: 720x1280     # Android wm size override
 #   display_dpi: 320           # Android wm density override
+#   slim: true                 # Auto-slim iOS daemons / Android bloatware on start
+#   slim_keep: photos,maps     # Optional groups to keep enabled
+#   slim_list: ./daemons.txt   # Optional custom daemon/package list file
 #
 # ui:
 #   ios_driver: xctest         # 'xctest' (built-in) or /path/to/custom-driver
@@ -124,6 +127,12 @@ bonsai sim start feat-login --platform android --headless
 bonsai sim list
 bonsai sim stop feat-login
 bonsai sim clean
+
+# Slim down iOS Simulator (~4GB -> ~0.9GB RAM via launchctl) or Android Emulator (adb pm disable-user):
+bonsai sim slim groups
+bonsai sim slim on feat-login --keep photos,icloud
+bonsai sim slim on emulator-5554 --keep maps
+bonsai sim slim off feat-login
 
 # Unified @e1 accessibility snapshot & actions (Android & iOS)
 bonsai ui devices

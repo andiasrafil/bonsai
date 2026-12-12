@@ -114,8 +114,11 @@ echo "=== [4/9] bonsai worktree list (2 parallel worktrees active) ==="
 bonsai worktree list
 
 echo ""
-echo "=== [5/9] bonsai sim (auto-read platform from bonsai.yaml + Android override) ==="
-bonsai sim start feat-decrement --device "iPhone 16" --headless --dry-run
+echo "=== [5/9] bonsai sim (auto-read sim.platform + --slim + Android override) ==="
+bonsai sim start feat-decrement --device "iPhone 16" --headless --slim --slim-keep photos,icloud --dry-run
+bonsai sim slim groups
+bonsai sim slim on 11111111-2222-3333-4444-555555555555 --keep photos --dry-run
+bonsai sim slim off 11111111-2222-3333-4444-555555555555 --dry-run
 bonsai sim start feat-reset --platform android --avd bonsai_base_api35 --headless --memory 2048 --cores 2 --display-size 720x1280 --display-dpi 320 --dry-run
 bonsai sim list
 

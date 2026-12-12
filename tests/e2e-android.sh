@@ -62,14 +62,17 @@ sim:
   display_size: 720x1280
   display_dpi: 320
 YAML
-SIM_OUT="$(cd "$AWT1" && bonsai sim start feat-checkout --dry-run)"
+SIM_OUT="$(cd "$AWT1" && bonsai sim start feat-checkout --slim --slim-keep maps --dry-run)"
 echo "$SIM_OUT"
 echo "$SIM_OUT" | grep -q -- "-avd custom_pixel_api35"
 echo "$SIM_OUT" | grep -q -- "-memory 3072"
 echo "$SIM_OUT" | grep -q -- "-no-window"
 echo "$SIM_OUT" | grep -q -- "wm size 720x1280"
+echo "$SIM_OUT" | grep -q -- "Slimming Android emulator"
+bonsai sim slim on emulator-5554 --keep maps,photos --dry-run | grep -q "Slimming Android emulator"
+bonsai sim slim off emulator-5554 --dry-run | grep -q "Restoring Android emulator"
 rm -f "$AND_DIR/bonsai.local.yaml"
-echo "✓ bonsai.local.yaml sim: overrides verified!"
+echo "✓ bonsai.local.yaml sim: overrides + Android slimming verified!"
 
 echo "--- [5/6] bonsai worktree freeze drops app/build, keeps Kotlin source ---"
 mkdir -p "$AWT1/app/build/outputs/apk"
