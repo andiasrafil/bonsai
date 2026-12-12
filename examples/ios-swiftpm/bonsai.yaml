@@ -1,0 +1,8 @@
+platform: ios
+disk_min_gb: 25
+
+scripts:
+  setup: ./scripts/bonsai-setup.sh
+  archive: ./scripts/bonsai-archive.sh
+  freeze: ./scripts/bonsai-freeze.sh
+  gc: ./scripts/bonsai-gc.sh

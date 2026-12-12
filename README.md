@@ -108,6 +108,14 @@ For iOS accessibility snapshot/tap/type/swipe, set `BONSAI_IOS_UI_DRIVER` to you
 
 ---
 
+## Examples
+
+- [`examples/ios-swiftpm`](examples/ios-swiftpm) — Minimal SwiftPM app with shared SPM cache, `freeze`, and headless iOS simulator setup
+- [`examples/android-gradle`](examples/android-gradle) — Android Gradle config with `local.properties` via `.worktreeinclude` and lightweight `-read-only` emulator + custom display size/DPI
+- [`examples/backend-node`](examples/backend-node) — Node.js backend service with `.env` propagation and VS Code worktree workflow
+
+---
+
 ## Running End-to-End Tests
 
 ```bash

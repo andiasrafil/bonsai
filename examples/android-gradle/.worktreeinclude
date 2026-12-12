@@ -1,0 +1,4 @@
+local.properties
+.env
+.env.local
+app/google-services.json
