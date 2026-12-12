@@ -3,38 +3,34 @@
 [![CI](https://github.com/andiasrafil/bonsai/actions/workflows/ci.yml/badge.svg)](https://github.com/andiasrafil/bonsai/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**Lightweight Git worktrees, shared caches, mobile simulators, and unified accessibility UI automation for parallel AI coding sessions.**
+**Lightweight Git worktrees, shared caches, and parallel workspace management — zero dependencies, works with any editor or coding agent.**
 
-Zero external dependencies (pure Bash + Python 3 stdlib + native Git, Xcode, and Android SDK tools). Designed to work seamlessly with **Claude Code Desktop**, **Claude Code CLI**, **VS Code**, and any other coding agent—**without requiring Claude Code hooks**.
+Pure Bash + Python 3 standard library. No third-party packages, no editor plugins, no custom agent hooks required.
 
 ---
 
 ## Why Bonsai?
 
-Running multiple AI coding sessions in parallel on mobile & multi-stack repos hits the same walls:
-- **Disk & build bloat:** Every fresh Git worktree re-fetches SPM/Gradle dependencies and duplicates gigabytes of build artifacts.
-- **Heavy simulators/emulators:** Booting 3 full Xcode Simulators or Android Studio AVDs melts laptop RAM.
-- **Org policies:** Many teams disable Claude Code hooks for security, breaking hook-based worktree setup.
-- **Fragmented QA drivers:** iOS and Android UI automation normally require completely different tools and agent prompts.
+Working on multiple branches or parallel coding sessions hits the same friction:
+- **Disk & build bloat:** Every fresh Git worktree re-downloads dependencies and duplicates gigabytes of build artifacts.
+- **Manual ceremony:** Setting up env files, shared caches, and cleaning up stale worktrees gets messy fast.
+- **Tool lock-in:** Relying on editor- or agent-specific hooks breaks across teams and security policies.
 
-**Bonsai** keeps your worktrees trimmed, fast, and isolated across **any stack** (iOS, Android, Flutter, React Native, KMP, Web, Backend, or monorepos).
+**Bonsai** solves this at the Git layer using a repo-level `bonsai.yaml`, standard `.worktreeinclude`, and a Git `post-checkout` hook—so any workflow (`git worktree add`, terminal, IDE, or coding agent) gets fast, isolated, trimmed workspaces automatically.
 
 ---
 
 ## Features
 
-- **Core vs. Adapter (`bonsai.yaml`):** Inspired by `orca.dev`. Keep stack-specific lifecycle scripts (`setup`, `archive`, `freeze`, `gc`) inside each repository.
-- **Claude Code Desktop compatible:** Installs a standard Git `post-checkout` hook + `.worktreeinclude` support so checking **Worktree** in Claude Code Desktop automatically bootstraps shared caches—zero Claude Code hooks required.
+- **Stack-Agnostic Lifecycle (`bonsai.yaml`):** Define `setup`, `archive`, `freeze`, and `gc` scripts inside your repo. Works with any language or monorepo.
+- **Universal Auto-Bootstrap:** Installs a standard Git `post-checkout` hook + `.worktreeinclude` file copying so new worktrees are ready immediately regardless of how they were created.
 - **Safe & Emergency Disk Cleanup:**
-  - `bonsai worktree archive <name>` — safety check blocks accidental deletion of uncommitted work; runs `scripts.archive`.
-  - `bonsai worktree freeze <name>` — drops local build folders (`DerivedData`, `.build`, `app/build`, `dist`) to reclaim gigabytes immediately while keeping source code untouched.
-  - `bonsai gc` — sweeps merged & clean worktrees and cleans stale simulator runtimes.
-- **Proactive Disk Guard:** Warns before creating a new worktree if free disk space drops below `disk_min_gb`.
-- **Unified Lightweight Simulator/Emulator (`bonsai sim`):**
-  - **iOS:** Fast `xcrun simctl clone` + headless boot or optional local Swift viewer (`install-viewer`, zero Gatekeeper friction).
-  - **Android:** 1 base AVD launched in parallel via `-read-only -no-audio -no-boot-anim -no-window`, automatic port isolation (`5554`, `5556`...), custom display size/DPI (`wm size` / `wm density`), and animations disabled.
-- **Unified Accessibility UI Driver (`bonsai ui`):**
-  - Outputs identical compact `@e1, @e2...` refs for both **Android (`adb uiautomator`)** and **iOS (built-in mini XCTest driver or any pluggable custom driver)** so QA agents use one shared prompt across both mobile platforms.
+  - `bonsai worktree freeze <name>` — drop local build caches to reclaim gigabytes immediately while keeping uncommitted source code untouched.
+  - `bonsai worktree archive <name>` — safety check prevents deleting dirty worktrees unless `--force` is passed.
+  - `bonsai gc` — sweep merged & clean worktrees and run repo garbage collection.
+- **Proactive Disk Guard:** Warns before creating a new worktree if free disk space is below `disk_min_gb`.
+- **Minimal Defaults, Fully Customizable:** Override priority: `CLI flags` > `Env vars` > `bonsai.local.yaml` *(personal, gitignored)* > `bonsai.yaml` *(team)* > `Built-in defaults`.
+- **Optional Built-in Mobile Add-ons (`sim` & `ui`):** Lightweight parallel simulator/emulator management, daemon/package slimming, and a unified `@e1` accessibility UI driver.
 
 ---
 
@@ -46,32 +42,28 @@ git clone https://github.com/andiasrafil/bonsai.git
 cd bonsai
 ./install.sh
 
-# 2. Initialize inside any git repo (uses stack-agnostic default or --preset ios|android|backend)
+# 2. Initialize inside any git repo (universal default or optional --preset)
 cd /path/to/your-repo
 bonsai init
 bonsai doctor
 
-# 3. Create a parallel worktree (or just check "Worktree" in Claude Code Desktop!)
-bonsai worktree create feat-login
+# 3. Create a parallel worktree (slash-safe: feat/login -> folder feat-login)
+bonsai worktree create feat/login
 
 # 4. Inspect active worktrees, dirty/clean state, merged status & disk size
 bonsai worktree list
 
-# 5. Reclaim disk space without deleting in-progress code
-bonsai worktree freeze feat-login
+# 5. Reclaim disk space without touching in-progress code
+bonsai worktree freeze feat/login
 
-# 6. Archive when merged (or run `bonsai gc` to sweep all merged worktrees)
-bonsai worktree archive feat-login --delete-branch
+# 6. Archive when merged (or sweep all merged worktrees)
+bonsai worktree archive feat/login --delete-branch
 bonsai gc
 ```
 
 ---
 
 ## Configuration (`bonsai.yaml` & `bonsai.local.yaml`)
-
-Bonsai ships with **minimal defaults** that work out of the box, while keeping **every layer customizable**.
-
-Override priority: `CLI flags` > `Env vars` > `bonsai.local.yaml` *(personal, gitignored)* > `bonsai.yaml` *(team)* > `Built-in defaults`.
 
 ```yaml
 # Minimal stack-agnostic config (generated by `bonsai init`)
@@ -87,84 +79,46 @@ scripts:
 # worktree_dir: ../custom-worktrees
 # base_branch: develop
 # branch_prefix: feat/
-#
-# sim:
-#   platform: ios              # Optional default for single-OS repos (omit for Flutter/RN/KMP)
-#   device: iPhone 16          # iOS base device to clone
-#   window_scale: 0.5          # iOS lightweight viewer scale
-#   viewer_bin: ~/.local/share/bonsai/bin/slimsim
-#   avd: bonsai_base_api35     # Android base AVD (-read-only)
-#   snapshot: quickboot        # Android snapshot name
-#   headless: true
-#   memory: 2048               # Android RAM cap (MB)
-#   cores: 2                   # Android CPU cores
-#   display_size: 720x1280     # Android wm size override
-#   display_dpi: 320           # Android wm density override
-#   slim: true                 # Auto-slim iOS daemons / Android bloatware on start
-#   slim_keep: photos,maps     # Optional groups to keep enabled
-#   slim_list: ./daemons.txt   # Optional custom daemon/package list file
-#
-# ui:
-#   ios_driver: xctest         # 'xctest' (built-in) or /path/to/custom-driver
-#   xctest_url: http://127.0.0.1:8765
-#   bundle_id: com.example.app
 ```
 
 Every lifecycle script receives:
 - `BONSAI_WORKTREE_PATH` — absolute path to the worktree
 - `BONSAI_ROOT_PATH` — absolute path to the main checkout
-- `BONSAI_WORKSPACE_NAME` — workspace / branch name
+- `BONSAI_WORKSPACE_NAME` — workspace name
 
 ---
 
-## Lightweight Simulator & Unified UI Driver
+## Optional Add-ons: Mobile `sim` & `ui`
+
+For teams working on mobile apps, `bonsai` also includes zero-dependency simulator/emulator and accessibility UI automation modules:
 
 ```bash
-# Single-OS repos read `sim.platform` from bonsai.yaml; multiplatform repos (Flutter/RN/KMP)
-# can run both iOS and Android side-by-side in the same worktree:
-bonsai sim start feat-login --platform ios --headless
-bonsai sim start feat-login --platform android --headless
+# Run parallel lightweight simulators/emulators per workspace (or side-by-side)
+bonsai sim start feat-login --platform ios --headless --slim
+bonsai sim start feat-login --platform android --headless --slim
+bonsai sim slim groups
+bonsai sim slim on feat-login --keep photos,maps
 bonsai sim list
 bonsai sim stop feat-login
 bonsai sim clean
 
-# Slim down iOS Simulator (~4GB -> ~0.9GB RAM via launchctl) or Android Emulator (adb pm disable-user):
-bonsai sim slim groups
-bonsai sim slim on feat-login --keep photos,icloud
-bonsai sim slim on emulator-5554 --keep maps
-bonsai sim slim off feat-login
-
-# Unified @e1 accessibility snapshot & actions (Android & iOS)
+# Unified @e1 accessibility snapshot & actions
 bonsai ui devices
-bonsai ui snapshot --target emulator-5554 --interactive
-bonsai ui type "user@example.com" --ref @e1 --target emulator-5554
-bonsai ui tap @e2 --target emulator-5554
-bonsai ui swipe up --target emulator-5554
-bonsai ui screenshot /tmp/screen.png --target emulator-5554
+bonsai ui snapshot --target <target> --interactive
+bonsai ui type "hello" --ref @e1 --target <target>
+bonsai ui tap @e2 --target <target>
+bonsai ui swipe up --target <target>
+bonsai ui screenshot /tmp/screen.png --target <target>
 ```
 
-For iOS UI automation, `bonsai ui` uses the built-in zero-dependency **mini XCTest driver** ([`drivers/ios-xctest`](drivers/ios-xctest)) by default (`http://127.0.0.1:8765`). You can switch to your own custom driver (e.g. an internal MIT-based AXe CLI) at any time via `--driver /path/to/driver` or `BONSAI_IOS_UI_DRIVER`.
+The UI driver works out of the box (built-in `adb` + built-in mini XCTest driver in [`drivers/ios-xctest`](drivers/ios-xctest)) and can be swapped anytime via `--driver`, env var, or `ui:` in `bonsai.yaml`.
 
 ---
 
-## Examples
+## Examples & Tests
 
-- [`examples/ios-swiftpm`](examples/ios-swiftpm) — Minimal SwiftPM app with shared SPM cache, `freeze`, and headless iOS simulator setup
-- [`examples/android-gradle`](examples/android-gradle) — Android Gradle config with `local.properties` via `.worktreeinclude` and lightweight `-read-only` emulator + custom display size/DPI
-- [`examples/backend-node`](examples/backend-node) — Node.js backend service with `.env` propagation and VS Code worktree workflow
-
----
-
-## Running End-to-End Tests
-
-```bash
-./tests/run-all.sh      # Run all stacks (iOS, Android, Backend)
-
-# Or run individually:
-./tests/e2e-ios.sh      # iOS (real Swift build/test + sim + ui + freeze + gc)
-./tests/e2e-android.sh  # Android (Gradle + emulator + freeze + gc)
-./tests/e2e-backend.sh  # Backend (Node.js + VS Code worktree + freeze + gc)
-```
+- [`examples/`](examples) — Starter setups across mobile and backend repositories
+- `./tests/run-all.sh` — Full end-to-end test suite
 
 ## License
 
