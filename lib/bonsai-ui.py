@@ -27,6 +27,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bonsai_config import load_config
+
 UUID_RE = re.compile(
     r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
 )
@@ -360,25 +363,40 @@ def resolve_ios_driver(args: argparse.Namespace) -> Tuple[str, str]:
     Resolve iOS UI driver in priority order:
       1. --driver flag ('xctest' or path to custom CLI like MIT AXe)
       2. BONSAI_IOS_UI_DRIVER env var
-      3. Built-in mini XCTest HTTP driver (default)
+      3. bonsai.local.yaml / bonsai.yaml (ui.ios_driver)
+      4. Built-in mini XCTest HTTP driver (default)
     Returns: ("xctest", base_url) or ("cli", binary_path)
     """
-    explicit = getattr(args, "driver", None)
-    if explicit:
-        if explicit.lower() == "xctest":
-            url = getattr(args, "xctest_url", None) or os.environ.get("BONSAI_IOS_XCTEST_URL") or DEFAULT_XCTEST_URL
-            return ("xctest", url.rstrip("/"))
-        return ("cli", explicit)
+    cfg = load_config()
+    ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
 
-    env_driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
-    if env_driver:
-        if env_driver.lower() == "xctest":
-            url = getattr(args, "xctest_url", None) or os.environ.get("BONSAI_IOS_XCTEST_URL") or DEFAULT_XCTEST_URL
-            return ("xctest", url.rstrip("/"))
-        return ("cli", env_driver)
+    def xctest_url() -> str:
+        raw = (
+            getattr(args, "xctest_url", None)
+            or os.environ.get("BONSAI_IOS_XCTEST_URL")
+            or ui_cfg.get("xctest_url")
+            or DEFAULT_XCTEST_URL
+        )
+        return str(raw).rstrip("/")
 
-    url = getattr(args, "xctest_url", None) or os.environ.get("BONSAI_IOS_XCTEST_URL") or DEFAULT_XCTEST_URL
-    return ("xctest", url.rstrip("/"))
+    chosen = (
+        getattr(args, "driver", None)
+        or os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
+        or str(ui_cfg.get("ios_driver") or "").strip()
+        or "xctest"
+    )
+    if chosen.lower() == "xctest":
+        return ("xctest", xctest_url())
+    return ("cli", chosen)
+
+
+def resolve_bundle_id(args: argparse.Namespace) -> Optional[str]:
+    if getattr(args, "bundle_id", None):
+        return args.bundle_id
+    cfg = load_config()
+    ui_cfg = cfg.get("ui") if isinstance(cfg.get("ui"), dict) else {}
+    val = ui_cfg.get("bundle_id")
+    return str(val) if val else None
 
 
 def xctest_request(base_url: str, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> str:
@@ -415,7 +433,8 @@ def cmd_snapshot(args: argparse.Namespace) -> None:
             res = run_cmd([driver, "describe-ui", "--udid", args.target, "--json"])
             elements = parse_ios_json(res.stdout, interactive_only=args.interactive)
         else:
-            query = f"?bundleId={urllib.parse.quote(args.bundle_id)}" if args.bundle_id else ""
+            bid = resolve_bundle_id(args)
+            query = f"?bundleId={urllib.parse.quote(bid)}" if bid else ""
             raw = xctest_request(driver, "GET", f"/snapshot{query}")
             elements = parse_ios_json(raw, interactive_only=args.interactive)
 
@@ -447,8 +466,9 @@ def cmd_tap(args: argparse.Namespace) -> None:
             run_cmd(cmd)
         else:
             payload: Dict[str, Any] = {"x": x, "y": y}
-            if args.bundle_id:
-                payload["bundleId"] = args.bundle_id
+            bid = resolve_bundle_id(args)
+            if bid:
+                payload["bundleId"] = bid
             if args.dry_run:
                 print(f"[dry-run] POST {driver}/tap {json.dumps(payload)}")
                 return
@@ -487,18 +507,19 @@ def cmd_type(args: argparse.Namespace) -> None:
             for c in cmds:
                 run_cmd(c)
         else:
+            bid = resolve_bundle_id(args)
             if args.ref:
                 x, y = resolve_coords(args.target, args.ref)
                 tap_payload: Dict[str, Any] = {"x": x, "y": y}
-                if args.bundle_id:
-                    tap_payload["bundleId"] = args.bundle_id
+                if bid:
+                    tap_payload["bundleId"] = bid
                 if args.dry_run:
                     print(f"[dry-run] POST {driver}/tap {json.dumps(tap_payload)}")
                 else:
                     xctest_request(driver, "POST", "/tap", tap_payload)
             type_payload: Dict[str, Any] = {"text": args.text}
-            if args.bundle_id:
-                type_payload["bundleId"] = args.bundle_id
+            if bid:
+                type_payload["bundleId"] = bid
             if args.dry_run:
                 print(f"[dry-run] POST {driver}/type {json.dumps(type_payload)}")
                 return
@@ -557,8 +578,9 @@ def cmd_swipe(args: argparse.Namespace) -> None:
             run_cmd(cmd)
         else:
             payload: Dict[str, Any] = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-            if args.bundle_id:
-                payload["bundleId"] = args.bundle_id
+            bid = resolve_bundle_id(args)
+            if bid:
+                payload["bundleId"] = bid
             if args.dry_run:
                 print(f"[dry-run] POST {driver}/swipe {json.dumps(payload)}")
                 return

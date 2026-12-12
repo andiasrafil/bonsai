@@ -18,6 +18,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bonsai_config import load_config
+
 STATE_FILE = Path.home() / ".cache" / "bonsai" / "sims.json"
 SLIMSIM_BIN = Path.home() / ".local" / "share" / "bonsai" / "bin" / "slimsim"
 
@@ -148,34 +151,23 @@ def allocate_android_port(state: Dict[str, Any]) -> int:
 # Commands
 # ─────────────────────────────────────────────────────────────────────────────
 
-def detect_repo_platform() -> Optional[str]:
-    """Read 'platform:' from bonsai.yaml in the current git repo (main or linked worktree)."""
-    try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
-        )
-        common = Path(res.stdout.strip())
-        if not common.is_absolute():
-            common = (Path.cwd() / common).resolve()
-        cfg = common.parent / "bonsai.yaml"
-        if not cfg.exists():
-            return None
-        for line in cfg.read_text(encoding="utf-8").splitlines():
-            stripped = line.split("#", 1)[0].strip()
-            if stripped.startswith("platform:"):
-                val = stripped.split(":", 1)[1].strip().strip("\"'").lower()
-                if val in ("ios", "android", "backend"):
-                    return val
-    except Exception:
-        return None
-    return None
-
-
 def cmd_start(args: argparse.Namespace) -> None:
     state = load_state()
+    cfg = load_config()
+    sim_cfg = cfg.get("sim") if isinstance(cfg.get("sim"), dict) else {}
+
     ws = args.workspace
-    platform = args.platform or detect_repo_platform() or "ios"
+    platform = args.platform or cfg.get("platform") or "ios"
+    device = args.device or sim_cfg.get("device")
+    avd = args.avd or sim_cfg.get("avd")
+    snapshot = args.snapshot or sim_cfg.get("snapshot")
+    headless = True if args.headless else bool(sim_cfg.get("headless", False))
+    memory = args.memory if args.memory is not None else int(sim_cfg.get("memory", 2048))
+    cores = args.cores if args.cores is not None else int(sim_cfg.get("cores", 2))
+    display_size = args.display_size or sim_cfg.get("display_size")
+    display_dpi = args.display_dpi if args.display_dpi is not None else sim_cfg.get("display_dpi")
+    window_scale = args.window_scale if args.window_scale is not None else float(sim_cfg.get("window_scale", 0.5))
+    viewer_bin = Path(str(sim_cfg.get("viewer_bin", SLIMSIM_BIN))).expanduser()
 
     if platform == "backend":
         info("Repo platform is 'backend' — no mobile simulator/emulator needed.")
@@ -183,30 +175,30 @@ def cmd_start(args: argparse.Namespace) -> None:
 
     if platform == "ios":
         if args.dry_run:
-            info(f"[dry-run] Would clone/reuse iOS simulator 'bonsai-{ws}' (device={args.device or 'iPhone'})")
-            info(f"[dry-run] xcrun simctl boot <udid> (headless={args.headless})")
+            info(f"[dry-run] Would clone/reuse iOS simulator 'bonsai-{ws}' (device={device or 'iPhone'})")
+            info(f"[dry-run] xcrun simctl boot <udid> (headless={headless}, scale={window_scale})")
             return
 
-        sim = find_or_create_ios_sim(ws, args.device)
+        sim = find_or_create_ios_sim(ws, device)
         udid = sim["udid"]
         if sim.get("state") != "Booted":
             info(f"Booting iOS simulator {sim['name']} ({udid})...")
             run_cmd(["xcrun", "simctl", "boot", udid], check=False)
             run_cmd(["xcrun", "simctl", "bootstatus", udid, "-b"])
 
-        if not args.headless:
-            if SLIMSIM_BIN.exists():
-                info(f"Launching SlimSim viewer (scale={args.window_scale})...")
-                subprocess.Popen([str(SLIMSIM_BIN), "--udid", udid, "--scale", str(args.window_scale)])
+        if not headless:
+            if viewer_bin.exists():
+                info(f"Launching lightweight viewer ({viewer_bin}, scale={window_scale})...")
+                subprocess.Popen([str(viewer_bin), "--udid", udid, "--scale", str(window_scale)])
             else:
-                info("SlimSim viewer not installed; running headless (or pass 'open -a Simulator').")
+                info("Lightweight viewer not installed; running headless (or pass 'open -a Simulator').")
 
         state["instances"][ws] = {
             "platform": "ios",
             "target": udid,
             "name": sim["name"],
-            "headless": args.headless,
-            "window_scale": args.window_scale,
+            "headless": headless,
+            "window_scale": window_scale,
             "worktree_path": os.environ.get("BONSAI_WORKTREE_PATH", ""),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -220,7 +212,6 @@ def cmd_start(args: argparse.Namespace) -> None:
     if not args.dry_run and (not emulator_bin or not adb_bin):
         die("Android 'emulator' and 'adb' tools are required (check ANDROID_HOME or ~/Library/Android/sdk).")
 
-    avd = args.avd
     if not avd and not args.dry_run and emulator_bin:
         res = run_cmd([emulator_bin, "-list-avds"], check=False)
         avds = [l.strip() for l in (res.stdout or "").splitlines() if l.strip()]
@@ -233,29 +224,29 @@ def cmd_start(args: argparse.Namespace) -> None:
     target = f"emulator-{port}"
     cmd = [
         emulator_bin or "emulator",
-        "-avd", avd,
+        "-avd", str(avd),
         "-port", str(port),
         "-read-only",
         "-no-audio",
         "-no-boot-anim",
         "-no-metrics",
-        "-memory", str(args.memory),
-        "-cores", str(args.cores),
+        "-memory", str(memory),
+        "-cores", str(cores),
     ]
-    if args.headless:
+    if headless:
         cmd.append("-no-window")
-    if args.snapshot:
-        cmd.extend(["-snapshot", args.snapshot])
+    if snapshot:
+        cmd.extend(["-snapshot", str(snapshot)])
 
     if args.dry_run:
         print("[dry-run]", " ".join(cmd))
-        if args.display_size:
-            print(f"[dry-run] adb -s {target} shell wm size {args.display_size}")
-        if args.display_dpi:
-            print(f"[dry-run] adb -s {target} shell wm density {args.display_dpi}")
+        if display_size:
+            print(f"[dry-run] adb -s {target} shell wm size {display_size}")
+        if display_dpi:
+            print(f"[dry-run] adb -s {target} shell wm density {display_dpi}")
         return
 
-    info(f"Starting lightweight Android emulator {target} (avd={avd}, ram={args.memory}MB, cores={args.cores})...")
+    info(f"Starting lightweight Android emulator {target} (avd={avd}, ram={memory}MB, cores={cores})...")
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # Wait briefly for adb device registration
@@ -264,19 +255,19 @@ def cmd_start(args: argparse.Namespace) -> None:
         if args.disable_animations:
             for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
                 run_cmd([adb_bin, "-s", target, "shell", "settings", "put", "global", key, "0"], check=False)
-        if args.display_size:
-            run_cmd([adb_bin, "-s", target, "shell", "wm", "size", args.display_size], check=False)
-        if args.display_dpi:
-            run_cmd([adb_bin, "-s", target, "shell", "wm", "density", str(args.display_dpi)], check=False)
+        if display_size:
+            run_cmd([adb_bin, "-s", target, "shell", "wm", "size", str(display_size)], check=False)
+        if display_dpi:
+            run_cmd([adb_bin, "-s", target, "shell", "wm", "density", str(display_dpi)], check=False)
 
     state["instances"][ws] = {
         "platform": "android",
         "target": target,
         "port": port,
         "avd": avd,
-        "headless": args.headless,
-        "display_size": args.display_size,
-        "display_dpi": args.display_dpi,
+        "headless": headless,
+        "display_size": display_size,
+        "display_dpi": display_dpi,
         "worktree_path": os.environ.get("BONSAI_WORKTREE_PATH", ""),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -408,11 +399,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_start.add_argument("--avd", help="Android base AVD name")
     sp_start.add_argument("--snapshot", help="Android snapshot name for fast read-only boot")
     sp_start.add_argument("--headless", action="store_true", help="Run headless (ideal for Talos QA)")
-    sp_start.add_argument("--memory", type=int, default=2048, help="Android RAM limit in MB (default: 2048)")
-    sp_start.add_argument("--cores", type=int, default=2, help="Android CPU cores (default: 2)")
+    sp_start.add_argument("--memory", type=int, default=None, help="Android RAM limit in MB (default: 2048 or sim.memory)")
+    sp_start.add_argument("--cores", type=int, default=None, help="Android CPU cores (default: 2 or sim.cores)")
     sp_start.add_argument("--display-size", help="Android display resolution override (e.g. 720x1280)")
-    sp_start.add_argument("--display-dpi", type=int, help="Android display DPI override (e.g. 320)")
-    sp_start.add_argument("--window-scale", type=float, default=0.5, help="iOS SlimSim window scale (default: 0.5)")
+    sp_start.add_argument("--display-dpi", type=int, default=None, help="Android display DPI override (e.g. 320)")
+    sp_start.add_argument("--window-scale", type=float, default=None, help="iOS viewer window scale (default: 0.5 or sim.window_scale)")
     sp_start.add_argument("--disable-animations", action="store_true", default=True)
     sp_start.add_argument("--dry-run", action="store_true")
     sp_start.set_defaults(func=cmd_start)

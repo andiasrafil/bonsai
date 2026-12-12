@@ -161,18 +161,30 @@ copy_worktree_includes() {
   fi
 }
 
-# Run a lifecycle script defined in bonsai.yaml
+# Read config with bonsai.local.yaml overriding bonsai.yaml
+config_get() {
+  local main_root="$1"
+  local section="$2"
+  local key="$3"
+  local val=""
+  if [ -f "$main_root/bonsai.local.yaml" ]; then
+    val="$(yaml_get "$main_root/bonsai.local.yaml" "$section" "$key")"
+  fi
+  if [ -z "$val" ] && [ -f "$main_root/bonsai.yaml" ]; then
+    val="$(yaml_get "$main_root/bonsai.yaml" "$section" "$key")"
+  fi
+  echo "$val"
+}
+
+# Run a lifecycle script defined in bonsai.yaml (or overridden in bonsai.local.yaml)
 run_lifecycle_script() {
   local main_root="$1"
   local wt_path="$2"
   local ws_name="$3"
   local phase="$4" # setup | archive | freeze | gc
 
-  local config="$main_root/bonsai.yaml"
-  [ -f "$config" ] || return 0
-
   local script_cmd
-  script_cmd="$(yaml_get "$config" "scripts" "$phase")"
+  script_cmd="$(config_get "$main_root" "scripts" "$phase")"
   [ -n "$script_cmd" ] || return 0
 
   info "Running scripts.$phase: $script_cmd"
@@ -265,14 +277,16 @@ EOF
     fi
   done
 
-  # 3. Ensure .bonsai-bootstrapped is in .git/info/exclude (no repo pollution)
+  # 4. Ensure local marker & personal override file are excluded from git
   local exclude_file="$main_root/.git/info/exclude"
   mkdir -p "$(dirname "$exclude_file")"
   touch "$exclude_file"
-  if ! grep -qxF "$MARKER_FILE" "$exclude_file" 2>/dev/null; then
-    echo "$MARKER_FILE" >> "$exclude_file"
-    success "Added $MARKER_FILE to .git/info/exclude"
-  fi
+  for item in "$MARKER_FILE" "bonsai.local.yaml"; do
+    if ! grep -qxF "$item" "$exclude_file" 2>/dev/null; then
+      echo "$item" >> "$exclude_file"
+      success "Added $item to .git/info/exclude"
+    fi
+  done
 
   # 4. Install Git post-checkout hook (works with Claude Code Desktop worktrees!)
   install_git_hook "$main_root"
@@ -353,7 +367,7 @@ cmd_cache_bootstrap() {
 resolve_worktree_dir() {
   local main_root="$1"
   local configured
-  configured="$(yaml_get "$main_root/bonsai.yaml" "" "worktree_dir")"
+  configured="$(config_get "$main_root" "" "worktree_dir")"
   if [ -n "$configured" ]; then
     case "$configured" in
       /*) echo "$configured" ;;
@@ -402,7 +416,7 @@ EOF
 
   # Proactive disk guard
   local min_gb free_gb
-  min_gb="$(yaml_get "$main_root/bonsai.yaml" "" "disk_min_gb")"
+  min_gb="$(config_get "$main_root" "" "disk_min_gb")"
   min_gb="${min_gb:-$DEFAULT_MIN_DISK_GB}"
   free_gb="$(get_free_disk_gb "$main_root")"
   if [ "$free_gb" -lt "$min_gb" ]; then
@@ -419,14 +433,18 @@ EOF
     fi
   fi
 
-  local wt_base wt_path branch_name
+  local wt_base wt_path branch_name branch_prefix
   wt_base="$(resolve_worktree_dir "$main_root")"
   mkdir -p "$wt_base"
   wt_path="$wt_base/$name"
-  branch_name="$name"
+  branch_prefix="$(config_get "$main_root" "" "branch_prefix")"
+  branch_name="${branch_prefix}${name}"
 
   [ ! -e "$wt_path" ] || die "Worktree path already exists: $wt_path"
 
+  if [ -z "$base_branch" ]; then
+    base_branch="$(config_get "$main_root" "" "base_branch")"
+  fi
   if [ -z "$base_branch" ]; then
     base_branch="$(get_default_branch "$main_root")"
   fi
@@ -699,7 +717,7 @@ cmd_doctor() {
   local main_root free_gb min_gb
   main_root="$(get_main_root)"
   free_gb="$(get_free_disk_gb "$main_root")"
-  min_gb="$(yaml_get "$main_root/bonsai.yaml" "" "disk_min_gb")"
+  min_gb="$(config_get "$main_root" "" "disk_min_gb")"
   min_gb="${min_gb:-$DEFAULT_MIN_DISK_GB}"
 
   printf "${BOLD}bonsai doctor (v%s)${NC}\n\n" "$VERSION"

@@ -52,8 +52,24 @@ test -f "$AWT2/.env"
 test -f "$AWT2/.bonsai-bootstrapped"
 echo "✓ post-checkout hook auto-bootstrapped Android Claude Code Desktop worktree!"
 
-echo "--- [4/6] bonsai sim auto-reads platform: android (no --platform flag) ---"
-(cd "$AWT1" && bonsai sim start feat-checkout --avd bonsai_base_api35 --headless --display-size 720x1280 --display-dpi 320 --dry-run)
+echo "--- [4/6] bonsai sim auto-reads platform & sim: overrides from bonsai.local.yaml ---"
+cat > "$AND_DIR/bonsai.local.yaml" <<'YAML'
+sim:
+  avd: custom_pixel_api35
+  headless: true
+  memory: 3072
+  cores: 4
+  display_size: 720x1280
+  display_dpi: 320
+YAML
+SIM_OUT="$(cd "$AWT1" && bonsai sim start feat-checkout --dry-run)"
+echo "$SIM_OUT"
+echo "$SIM_OUT" | grep -q -- "-avd custom_pixel_api35"
+echo "$SIM_OUT" | grep -q -- "-memory 3072"
+echo "$SIM_OUT" | grep -q -- "-no-window"
+echo "$SIM_OUT" | grep -q -- "wm size 720x1280"
+rm -f "$AND_DIR/bonsai.local.yaml"
+echo "✓ bonsai.local.yaml sim: overrides verified!"
 
 echo "--- [5/6] bonsai worktree freeze drops app/build, keeps Kotlin source ---"
 mkdir -p "$AWT1/app/build/outputs/apk"

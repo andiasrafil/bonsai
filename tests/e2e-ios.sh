@@ -140,7 +140,17 @@ bonsai ui tap @e1 --target "$IOS_UDID" --dry-run | grep -q "POST http://127.0.0.
 bonsai ui tap @e1 --target "$IOS_UDID" --driver /usr/local/bin/custom-axe --dry-run | grep -q "/usr/local/bin/custom-axe tap"
 # Override via BONSAI_IOS_UI_DRIVER env var
 BONSAI_IOS_UI_DRIVER="/usr/local/bin/custom-axe" bonsai ui tap @e1 --target "$IOS_UDID" --dry-run | grep -q "/usr/local/bin/custom-axe tap"
-echo "✓ Built-in XCTest default + --driver / env override verified!"
+# Override via bonsai.local.yaml (personal gitignored override)
+cat > "$APP_DIR/bonsai.local.yaml" <<'YAML'
+ui:
+  ios_driver: xctest
+  xctest_url: http://127.0.0.1:9999
+  bundle_id: com.example.counter
+YAML
+bonsai ui tap @e1 --target "$IOS_UDID" --dry-run | grep -q "POST http://127.0.0.1:9999/tap"
+bonsai ui tap @e1 --target "$IOS_UDID" --dry-run | grep -q "com.example.counter"
+rm -f "$APP_DIR/bonsai.local.yaml"
+echo "✓ Built-in XCTest default + --driver / env / bonsai.local.yaml overrides verified!"
 
 echo ""
 echo "=== [7/9] bonsai worktree freeze (reclaim real Swift .build artifacts, keep code) ==="
