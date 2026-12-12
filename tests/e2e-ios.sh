@@ -134,7 +134,13 @@ bonsai ui snapshot --target emulator-5554 --from-xml "$TMP_DIR/android.xml" --in
 bonsai ui tap @e1 --target emulator-5554 --dry-run
 IOS_UDID="11111111-2222-3333-4444-555555555555"
 bonsai ui snapshot --target "$IOS_UDID" --from-json "$TMP_DIR/ios.json" --interactive
-BONSAI_IOS_UI_DRIVER="/usr/local/bin/custom-axe" bonsai ui tap @e1 --target "$IOS_UDID" --dry-run
+# Default built-in mini XCTest HTTP driver
+bonsai ui tap @e1 --target "$IOS_UDID" --dry-run | grep -q "POST http://127.0.0.1:8765/tap"
+# Override via --driver flag
+bonsai ui tap @e1 --target "$IOS_UDID" --driver /usr/local/bin/custom-axe --dry-run | grep -q "/usr/local/bin/custom-axe tap"
+# Override via BONSAI_IOS_UI_DRIVER env var
+BONSAI_IOS_UI_DRIVER="/usr/local/bin/custom-axe" bonsai ui tap @e1 --target "$IOS_UDID" --dry-run | grep -q "/usr/local/bin/custom-axe tap"
+echo "✓ Built-in XCTest default + --driver / env override verified!"
 
 echo ""
 echo "=== [7/9] bonsai worktree freeze (reclaim real Swift .build artifacts, keep code) ==="

@@ -20,6 +20,9 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -349,6 +352,51 @@ def cmd_devices(_args: argparse.Namespace) -> None:
         print("(no booted iOS simulators or connected Android emulators found)")
 
 
+DEFAULT_XCTEST_URL = "http://127.0.0.1:8765"
+
+
+def resolve_ios_driver(args: argparse.Namespace) -> Tuple[str, str]:
+    """
+    Resolve iOS UI driver in priority order:
+      1. --driver flag ('xctest' or path to custom CLI like MIT AXe)
+      2. BONSAI_IOS_UI_DRIVER env var
+      3. Built-in mini XCTest HTTP driver (default)
+    Returns: ("xctest", base_url) or ("cli", binary_path)
+    """
+    explicit = getattr(args, "driver", None)
+    if explicit:
+        if explicit.lower() == "xctest":
+            url = getattr(args, "xctest_url", None) or os.environ.get("BONSAI_IOS_XCTEST_URL") or DEFAULT_XCTEST_URL
+            return ("xctest", url.rstrip("/"))
+        return ("cli", explicit)
+
+    env_driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
+    if env_driver:
+        if env_driver.lower() == "xctest":
+            url = getattr(args, "xctest_url", None) or os.environ.get("BONSAI_IOS_XCTEST_URL") or DEFAULT_XCTEST_URL
+            return ("xctest", url.rstrip("/"))
+        return ("cli", env_driver)
+
+    url = getattr(args, "xctest_url", None) or os.environ.get("BONSAI_IOS_XCTEST_URL") or DEFAULT_XCTEST_URL
+    return ("xctest", url.rstrip("/"))
+
+
+def xctest_request(base_url: str, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> str:
+    url = f"{base_url}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.read().decode("utf-8")
+    except urllib.error.URLError as exc:
+        die(
+            f"Built-in XCTest iOS driver unreachable at {url} ({exc.reason}). "
+            "Start drivers/ios-xctest/BonsaiUIDriverTests.swift or pass --driver /path/to/custom-axe."
+        )
+    return ""
+
+
 def cmd_snapshot(args: argparse.Namespace) -> None:
     platform = detect_platform(args.target, args.platform)
 
@@ -362,14 +410,14 @@ def cmd_snapshot(args: argparse.Namespace) -> None:
         res = run_cmd(["adb", "-s", args.target, "exec-out", "uiautomator", "dump", "/dev/tty"])
         elements = parse_android_xml(res.stdout, interactive_only=args.interactive)
     else:
-        driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
-        if not driver:
-            die(
-                "iOS snapshot requires BONSAI_IOS_UI_DRIVER (path to your internal AXe/XCTest CLI) "
-                "that prints accessibility JSON to stdout."
-            )
-        res = run_cmd([driver, "describe-ui", "--udid", args.target, "--json"])
-        elements = parse_ios_json(res.stdout, interactive_only=args.interactive)
+        mode, driver = resolve_ios_driver(args)
+        if mode == "cli":
+            res = run_cmd([driver, "describe-ui", "--udid", args.target, "--json"])
+            elements = parse_ios_json(res.stdout, interactive_only=args.interactive)
+        else:
+            query = f"?bundleId={urllib.parse.quote(args.bundle_id)}" if args.bundle_id else ""
+            raw = xctest_request(driver, "GET", f"/snapshot{query}")
+            elements = parse_ios_json(raw, interactive_only=args.interactive)
 
     save_refs(args.target, platform, elements)
 
@@ -385,48 +433,77 @@ def cmd_tap(args: argparse.Namespace) -> None:
 
     if platform == "android":
         cmd = ["adb", "-s", args.target, "shell", "input", "tap", str(x), str(y)]
+        if args.dry_run:
+            print("[dry-run]", " ".join(cmd))
+            return
+        run_cmd(cmd)
     else:
-        driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
-        if not driver:
-            die("iOS tap requires BONSAI_IOS_UI_DRIVER (your internal AXe/XCTest CLI).")
-        cmd = [driver, "tap", "--udid", args.target, "-x", str(x), "-y", str(y)]
+        mode, driver = resolve_ios_driver(args)
+        if mode == "cli":
+            cmd = [driver, "tap", "--udid", args.target, "-x", str(x), "-y", str(y)]
+            if args.dry_run:
+                print("[dry-run]", " ".join(cmd))
+                return
+            run_cmd(cmd)
+        else:
+            payload: Dict[str, Any] = {"x": x, "y": y}
+            if args.bundle_id:
+                payload["bundleId"] = args.bundle_id
+            if args.dry_run:
+                print(f"[dry-run] POST {driver}/tap {json.dumps(payload)}")
+                return
+            xctest_request(driver, "POST", "/tap", payload)
 
-    if args.dry_run:
-        print("[dry-run]", " ".join(cmd))
-        return
-    run_cmd(cmd)
     print(f"✓ Tapped {args.ref} at ({x}, {y}) on {args.target}")
 
 
 def cmd_type(args: argparse.Namespace) -> None:
     platform = detect_platform(args.target, args.platform)
-    cmds: List[List[str]] = []
-
-    if args.ref:
-        x, y = resolve_coords(args.target, args.ref)
-        if platform == "android":
-            cmds.append(["adb", "-s", args.target, "shell", "input", "tap", str(x), str(y)])
-        else:
-            driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
-            if not driver:
-                die("iOS type requires BONSAI_IOS_UI_DRIVER.")
-            cmds.append([driver, "tap", "--udid", args.target, "-x", str(x), "-y", str(y)])
 
     if platform == "android":
+        cmds: List[List[str]] = []
+        if args.ref:
+            x, y = resolve_coords(args.target, args.ref)
+            cmds.append(["adb", "-s", args.target, "shell", "input", "tap", str(x), str(y)])
         cmds.append(["adb", "-s", args.target, "shell", "input", "text", escape_adb_text(args.text)])
-    else:
-        driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
-        if not driver:
-            die("iOS type requires BONSAI_IOS_UI_DRIVER.")
-        cmds.append([driver, "type", "--udid", args.target, args.text])
-
-    if args.dry_run:
+        if args.dry_run:
+            for c in cmds:
+                print("[dry-run]", " ".join(c))
+            return
         for c in cmds:
-            print("[dry-run]", " ".join(c))
-        return
+            run_cmd(c)
+    else:
+        mode, driver = resolve_ios_driver(args)
+        if mode == "cli":
+            cmds = []
+            if args.ref:
+                x, y = resolve_coords(args.target, args.ref)
+                cmds.append([driver, "tap", "--udid", args.target, "-x", str(x), "-y", str(y)])
+            cmds.append([driver, "type", "--udid", args.target, args.text])
+            if args.dry_run:
+                for c in cmds:
+                    print("[dry-run]", " ".join(c))
+                return
+            for c in cmds:
+                run_cmd(c)
+        else:
+            if args.ref:
+                x, y = resolve_coords(args.target, args.ref)
+                tap_payload: Dict[str, Any] = {"x": x, "y": y}
+                if args.bundle_id:
+                    tap_payload["bundleId"] = args.bundle_id
+                if args.dry_run:
+                    print(f"[dry-run] POST {driver}/tap {json.dumps(tap_payload)}")
+                else:
+                    xctest_request(driver, "POST", "/tap", tap_payload)
+            type_payload: Dict[str, Any] = {"text": args.text}
+            if args.bundle_id:
+                type_payload["bundleId"] = args.bundle_id
+            if args.dry_run:
+                print(f"[dry-run] POST {driver}/type {json.dumps(type_payload)}")
+                return
+            xctest_request(driver, "POST", "/type", type_payload)
 
-    for c in cmds:
-        run_cmd(c)
     print(f"✓ Typed text into {args.ref or 'focused element'} on {args.target}")
 
 
@@ -436,7 +513,7 @@ def cmd_swipe(args: argparse.Namespace) -> None:
 
     # Default logical 1080x1920 fallback for directional swipe
     w, h = 1080, 1920
-    if platform == "android" and not args.dry_run and shutil.which("adb"):
+    if platform == "android" and not args.dry_run and find_adb():
         res = run_cmd(["adb", "-s", args.target, "shell", "wm", "size"], check=False)
         m = re.search(r"(\d+)x(\d+)", res.stdout or "")
         if m:
@@ -462,20 +539,31 @@ def cmd_swipe(args: argparse.Namespace) -> None:
             "adb", "-s", args.target, "shell", "input", "swipe",
             str(x1), str(y1), str(x2), str(y2), str(args.ms),
         ]
+        if args.dry_run:
+            print("[dry-run]", " ".join(cmd))
+            return
+        run_cmd(cmd)
     else:
-        driver = os.environ.get("BONSAI_IOS_UI_DRIVER", "").strip()
-        if not driver:
-            die("iOS swipe requires BONSAI_IOS_UI_DRIVER.")
-        cmd = [
-            driver, "swipe", "--udid", args.target,
-            "--start-x", str(x1), "--start-y", str(y1),
-            "--end-x", str(x2), "--end-y", str(y2),
-        ]
+        mode, driver = resolve_ios_driver(args)
+        if mode == "cli":
+            cmd = [
+                driver, "swipe", "--udid", args.target,
+                "--start-x", str(x1), "--start-y", str(y1),
+                "--end-x", str(x2), "--end-y", str(y2),
+            ]
+            if args.dry_run:
+                print("[dry-run]", " ".join(cmd))
+                return
+            run_cmd(cmd)
+        else:
+            payload: Dict[str, Any] = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+            if args.bundle_id:
+                payload["bundleId"] = args.bundle_id
+            if args.dry_run:
+                print(f"[dry-run] POST {driver}/swipe {json.dumps(payload)}")
+                return
+            xctest_request(driver, "POST", "/swipe", payload)
 
-    if args.dry_run:
-        print("[dry-run]", " ".join(cmd))
-        return
-    run_cmd(cmd)
     print(f"✓ Swiped {args.direction} on {args.target}")
 
 
@@ -522,6 +610,9 @@ def build_parser() -> argparse.ArgumentParser:
     def add_target_flags(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--target", "-t", required=True, help="Device target (e.g. emulator-5554 or iOS Simulator UDID)")
         sp.add_argument("--platform", "-p", choices=["android", "ios"], help="Override platform auto-detection")
+        sp.add_argument("--driver", help="iOS UI driver override: 'xctest' (built-in default) or path to custom CLI (e.g. AXe)")
+        sp.add_argument("--xctest-url", help="Built-in XCTest HTTP driver URL (default: http://127.0.0.1:8765)")
+        sp.add_argument("--bundle-id", help="Optional iOS app bundle identifier for XCTest driver")
 
     sp_snap = sub.add_parser("snapshot", help="Capture compact @e1 accessibility snapshot")
     add_target_flags(sp_snap)

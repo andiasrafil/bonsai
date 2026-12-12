@@ -104,7 +104,7 @@ bonsai ui swipe up --target emulator-5554
 bonsai ui screenshot /tmp/screen.png --target emulator-5554
 ```
 
-For iOS accessibility snapshot/tap/type/swipe, set `BONSAI_IOS_UI_DRIVER` to your internal MIT-based AXe/XCTest CLI returning JSON nodes (`role`, `id`, `label`, `bounds`/`frame`).
+For iOS UI automation, `bonsai ui` uses the built-in zero-dependency **mini XCTest driver** ([`drivers/ios-xctest`](drivers/ios-xctest)) by default (`http://127.0.0.1:8765`). You can switch to your own custom driver (e.g. an internal MIT-based AXe CLI) at any time via `--driver /path/to/driver` or `BONSAI_IOS_UI_DRIVER`.
 
 ---
 
