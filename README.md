@@ -37,10 +37,10 @@ Working on multiple branches or parallel coding sessions hits the same friction:
 ## Quick Start
 
 ```bash
-# 1. Clone and install symlink to ~/.local/bin/bonsai
+# 1. Clone and install CLI + AI agent skill (~/.local/bin/bonsai, ~/.claude/skills/bonsai, ~/.agents/skills/bonsai)
 git clone https://github.com/andiasrafil/bonsai.git
 cd bonsai
-./install.sh
+./install.sh     # pass --no-skill to install CLI only
 
 # 2. Initialize inside any git repo (universal default or optional --preset)
 cd /path/to/your-repo
