@@ -75,7 +75,7 @@ echo ""
 echo "=== [1/9] bonsai init + bonsai doctor ==="
 bonsai init
 test -f .worktreeinclude
-grep -q "^platform: ios" bonsai.yaml
+grep -q "platform: ios" bonsai.yaml
 git add bonsai.yaml .worktreeinclude scripts/
 git commit -q -m "chore: add bonsai.yaml, .worktreeinclude, and lifecycle scripts"
 bonsai doctor

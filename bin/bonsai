@@ -197,14 +197,14 @@ run_lifecycle_script() {
   )
 }
 
-detect_stack() {
+detect_preset() {
   local root="$1"
   if ls "$root"/*.xcodeproj >/dev/null 2>&1 || ls "$root"/*.xcworkspace >/dev/null 2>&1 || [ -f "$root/Package.swift" ]; then
     echo "ios"
   elif [ -f "$root/build.gradle" ] || [ -f "$root/build.gradle.kts" ] || [ -f "$root/settings.gradle" ] || [ -f "$root/settings.gradle.kts" ]; then
     echo "android"
   else
-    echo "backend"
+    echo "default"
   fi
 }
 
@@ -217,15 +217,15 @@ cmd_init() {
   local main_root
   main_root="$(get_main_root)"
 
-  local stack=""
+  local preset=""
   local force=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --stack) stack="${2:-}"; shift 2 ;;
+      --preset|--stack) preset="${2:-}"; shift 2 ;;
       --force) force=1; shift ;;
       -h|--help)
         cat <<EOF
-Usage: bonsai init [--stack ios|android|backend] [--force]
+Usage: bonsai init [--preset default|ios|android|backend] [--force]
 
 Initializes bonsai.yaml, lifecycle scripts, .worktreeinclude, and installs
 a Git post-checkout hook so worktrees created via Claude Code Desktop or
@@ -236,18 +236,18 @@ EOF
     esac
   done
 
-  if [ -z "$stack" ]; then
-    stack="$(detect_stack "$main_root")"
-    info "Auto-detected stack: ${BOLD}$stack${NC}"
+  if [ -z "$preset" ]; then
+    preset="$(detect_preset "$main_root")"
+    info "Using preset: ${BOLD}$preset${NC} (override anytime with --preset)"
   fi
 
-  local tpl_dir="$BONSAI_HOME/templates/$stack"
-  [ -d "$tpl_dir" ] || die "Unknown stack '$stack'. Available: ios, android, backend"
+  local tpl_dir="$BONSAI_HOME/templates/$preset"
+  [ -d "$tpl_dir" ] || die "Unknown preset '$preset'. Available: default, ios, android, backend"
 
   # 1. Copy bonsai.yaml
   if [ ! -f "$main_root/bonsai.yaml" ] || [ "$force" -eq 1 ]; then
     cp "$tpl_dir/bonsai.yaml" "$main_root/bonsai.yaml"
-    success "Created bonsai.yaml ($stack template)"
+    success "Created bonsai.yaml ($preset preset)"
   else
     warn "bonsai.yaml already exists (use --force to overwrite)"
   fi
@@ -256,7 +256,7 @@ EOF
   if [ -f "$tpl_dir/.worktreeinclude" ]; then
     if [ ! -f "$main_root/.worktreeinclude" ] || [ "$force" -eq 1 ]; then
       cp "$tpl_dir/.worktreeinclude" "$main_root/.worktreeinclude"
-      success "Created .worktreeinclude ($stack template)"
+      success "Created .worktreeinclude ($preset preset)"
     else
       warn ".worktreeinclude already exists (skipped)"
     fi
@@ -292,7 +292,7 @@ EOF
   install_git_hook "$main_root"
 
   printf "\n"
-  success "bonsai initialized for ${BOLD}$stack${NC}!"
+  success "bonsai initialized (${BOLD}$preset${NC} preset)!"
   info "Next: run ${BOLD}bonsai doctor${NC} or ${BOLD}bonsai worktree create <task-name>${NC}"
 }
 
@@ -725,9 +725,7 @@ cmd_doctor() {
   success "Git repo root: $main_root"
 
   if [ -f "$main_root/bonsai.yaml" ]; then
-    local plat
-    plat="$(config_get "$main_root" "" "platform")"
-    success "bonsai.yaml found (platform: ${plat:-unspecified})"
+    success "bonsai.yaml found"
   else
     warn "bonsai.yaml not found (run 'bonsai init')"
   fi
@@ -766,7 +764,7 @@ usage() {
 ${BOLD}bonsai${NC} v$VERSION — Lightweight Git Worktree, Shared Cache & Mobile Sim Manager
 
 ${BOLD}USAGE${NC}
-  bonsai init [--stack ios|android|backend] [--force]
+  bonsai init [--preset default|ios|android|backend] [--force]
   bonsai worktree create <name> [--from <base>] [--setup run|skip] [--open claude|code]
   bonsai worktree list
   bonsai worktree archive <name> [--force] [--delete-branch]

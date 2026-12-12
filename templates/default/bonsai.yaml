@@ -1,0 +1,9 @@
+# bonsai.yaml — Universal, stack-agnostic worktree configuration.
+# Customize scripts/ for any stack (iOS, Android, Flutter, React Native, Web, Backend, Monorepo).
+disk_min_gb: 20
+
+scripts:
+  setup: ./scripts/bonsai-setup.sh
+  archive: ./scripts/bonsai-archive.sh
+  freeze: ./scripts/bonsai-freeze.sh
+  gc: ./scripts/bonsai-gc.sh

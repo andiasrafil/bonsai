@@ -31,7 +31,7 @@ git commit -q -m "feat: initial Android app"
 
 echo "--- [1/6] bonsai init (auto-detect android) + bonsai doctor ---"
 bonsai init
-grep -q "^platform: android" bonsai.yaml
+grep -q "platform: android" bonsai.yaml
 test -f .worktreeinclude
 git add bonsai.yaml .worktreeinclude scripts/
 git commit -q -m "chore: add bonsai android config"

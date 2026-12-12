@@ -1,0 +1,3 @@
+# Gitignored config files copied from main checkout into new worktrees.
+.env
+.env.local

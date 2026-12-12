@@ -157,7 +157,12 @@ def cmd_start(args: argparse.Namespace) -> None:
     sim_cfg = cfg.get("sim") if isinstance(cfg.get("sim"), dict) else {}
 
     ws = args.workspace
-    platform = args.platform or cfg.get("platform") or "ios"
+    platform = args.platform or sim_cfg.get("platform")
+    if not platform:
+        die("Specify --platform ios|android (or set 'sim.platform' in bonsai.yaml).")
+    if platform not in ("ios", "android"):
+        die(f"Unsupported sim platform '{platform}'. Use 'ios' or 'android'.")
+    state_key = f"{ws}:{platform}"
     device = args.device or sim_cfg.get("device")
     avd = args.avd or sim_cfg.get("avd")
     snapshot = args.snapshot or sim_cfg.get("snapshot")
@@ -168,10 +173,6 @@ def cmd_start(args: argparse.Namespace) -> None:
     display_dpi = args.display_dpi if args.display_dpi is not None else sim_cfg.get("display_dpi")
     window_scale = args.window_scale if args.window_scale is not None else float(sim_cfg.get("window_scale", 0.5))
     viewer_bin = Path(str(sim_cfg.get("viewer_bin", SLIMSIM_BIN))).expanduser()
-
-    if platform == "backend":
-        info("Repo platform is 'backend' — no mobile simulator/emulator needed.")
-        return
 
     if platform == "ios":
         if args.dry_run:
@@ -193,7 +194,8 @@ def cmd_start(args: argparse.Namespace) -> None:
             else:
                 info("Lightweight viewer not installed; running headless (or pass 'open -a Simulator').")
 
-        state["instances"][ws] = {
+        state["instances"][state_key] = {
+            "workspace": ws,
             "platform": "ios",
             "target": udid,
             "name": sim["name"],
@@ -213,7 +215,7 @@ def cmd_start(args: argparse.Namespace) -> None:
         die("Android 'emulator' and 'adb' tools are required (check ANDROID_HOME or ~/Library/Android/sdk).")
 
     # Idempotency: reuse already-running emulator for this workspace
-    existing = state.get("instances", {}).get(ws)
+    existing = state.get("instances", {}).get(state_key)
     if existing and existing.get("platform") == "android" and not args.dry_run and adb_bin:
         res = run_cmd([adb_bin, "devices"], check=False)
         if f"{existing['target']}\tdevice" in (res.stdout or ""):
@@ -268,7 +270,8 @@ def cmd_start(args: argparse.Namespace) -> None:
         if display_dpi:
             run_cmd([adb_bin, "-s", target, "shell", "wm", "density", str(display_dpi)], check=False)
 
-    state["instances"][ws] = {
+    state["instances"][state_key] = {
+        "workspace": ws,
         "platform": "android",
         "target": target,
         "port": port,
@@ -283,37 +286,53 @@ def cmd_start(args: argparse.Namespace) -> None:
     ok(f"Android emulator ready: {target} (avd={avd})")
 
 
+def find_instance_keys(state: Dict[str, Any], workspace: str, platform: Optional[str]) -> List[str]:
+    instances = state.get("instances", {})
+    if platform:
+        key = f"{workspace}:{platform}"
+        return [key] if key in instances else []
+    matches = [
+        k for k, v in instances.items()
+        if k == workspace or v.get("workspace") == workspace or k.startswith(f"{workspace}:")
+    ]
+    return matches
+
+
 def cmd_stop(args: argparse.Namespace) -> None:
     state = load_state()
-    inst = state.get("instances", {}).get(args.workspace)
-    if not inst:
+    keys = find_instance_keys(state, args.workspace, args.platform)
+    if not keys:
         die(f"No managed simulator/emulator recorded for workspace '{args.workspace}'.")
 
-    if inst["platform"] == "ios":
-        run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
-        ok(f"Stopped iOS simulator {inst['name']} ({inst['target']})")
-    else:
-        adb = find_android_tool("adb")
-        if adb:
-            run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
-        ok(f"Stopped Android emulator {inst['target']}")
+    for key in keys:
+        inst = state["instances"][key]
+        if inst["platform"] == "ios":
+            run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
+            ok(f"Stopped iOS simulator {inst['name']} ({inst['target']})")
+        else:
+            adb = find_android_tool("adb")
+            if adb:
+                run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
+            ok(f"Stopped Android emulator {inst['target']}")
 
 
 def cmd_delete(args: argparse.Namespace) -> None:
     state = load_state()
-    inst = state.get("instances", {}).pop(args.workspace, None)
-    if not inst:
+    keys = find_instance_keys(state, args.workspace, args.platform)
+    if not keys:
         die(f"No managed simulator/emulator recorded for workspace '{args.workspace}'.")
 
-    if inst["platform"] == "ios":
-        run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
-        run_cmd(["xcrun", "simctl", "delete", inst["target"]], check=False)
-        ok(f"Deleted iOS simulator {inst['name']} ({inst['target']})")
-    else:
-        adb = find_android_tool("adb")
-        if adb:
-            run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
-        ok(f"Removed Android emulator entry {inst['target']}")
+    for key in keys:
+        inst = state["instances"].pop(key)
+        if inst["platform"] == "ios":
+            run_cmd(["xcrun", "simctl", "shutdown", inst["target"]], check=False)
+            run_cmd(["xcrun", "simctl", "delete", inst["target"]], check=False)
+            ok(f"Deleted iOS simulator {inst['name']} ({inst['target']})")
+        else:
+            adb = find_android_tool("adb")
+            if adb:
+                run_cmd([adb, "-s", inst["target"], "emu", "kill"], check=False)
+            ok(f"Removed Android emulator entry {inst['target']}")
 
     save_state(state)
 
@@ -418,10 +437,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_stop = sub.add_parser("stop", help="Stop simulator/emulator for a workspace")
     sp_stop.add_argument("workspace")
+    sp_stop.add_argument("--platform", "-p", choices=["ios", "android"], default=None)
     sp_stop.set_defaults(func=cmd_stop)
 
     sp_del = sub.add_parser("delete", help="Stop and delete simulator/emulator for a workspace")
     sp_del.add_argument("workspace")
+    sp_del.add_argument("--platform", "-p", choices=["ios", "android"], default=None)
     sp_del.set_defaults(func=cmd_delete)
 
     sub.add_parser("list", help="List managed simulators/emulators").set_defaults(func=cmd_list)

@@ -1,5 +1,4 @@
-# bonsai configuration for Backend repository
-platform: backend
+# bonsai configuration (Backend preset)
 disk_min_gb: 15
 
 scripts:

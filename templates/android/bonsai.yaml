@@ -1,6 +1,8 @@
-# bonsai configuration for Android repository
-platform: android
+# bonsai configuration (Android preset)
 disk_min_gb: 20
+
+sim:
+  platform: android
 
 scripts:
   setup: ./scripts/bonsai-setup.sh

@@ -1,7 +1,8 @@
-# bonsai configuration for iOS repository
-# Inspired by orca.dev — keeps stack-specific setup inside the repo.
-platform: ios
+# bonsai configuration (iOS preset)
 disk_min_gb: 25
+
+sim:
+  platform: ios
 
 scripts:
   setup: ./scripts/bonsai-setup.sh

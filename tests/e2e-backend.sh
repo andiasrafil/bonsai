@@ -27,9 +27,9 @@ printf ".env\ndist/\nnode_modules/\n" > .gitignore
 git add package.json src/ .gitignore
 git commit -q -m "feat: initial backend service"
 
-echo "--- [1/5] bonsai init (auto-detect backend) + bonsai doctor ---"
-bonsai init
-grep -q "^platform: backend" bonsai.yaml
+echo "--- [1/5] bonsai init --preset backend + bonsai doctor ---"
+bonsai init --preset backend
+test -f bonsai.yaml
 test -f .worktreeinclude
 git add bonsai.yaml .worktreeinclude scripts/
 git commit -q -m "chore: add bonsai backend config"
@@ -47,8 +47,17 @@ test -f "$BWT2/.env"
 test -f "$BWT2/.bonsai-bootstrapped"
 echo "✓ post-checkout hook auto-bootstrapped Backend worktree!"
 
-echo "--- [3/5] bonsai sim gracefully skips for platform: backend ---"
-(cd "$BWT1" && bonsai sim start feat-auth-api)
+echo "--- [3/5] bonsai sim requires --platform when sim.platform is not set (stack-agnostic) ---"
+if (cd "$BWT1" && bonsai sim start feat-auth-api --dry-run 2>/dev/null); then
+  echo "✗ FAIL: should require --platform when sim.platform is unset"
+  exit 1
+else
+  echo "✓ Stack-agnostic: bonsai sim cleanly requires --platform when not configured"
+fi
+# And multiplatform repos can explicitly run both --platform ios and --platform android in the same worktree!
+(cd "$BWT1" && bonsai sim start feat-auth-api --platform ios --dry-run >/dev/null)
+(cd "$BWT1" && bonsai sim start feat-auth-api --platform android --dry-run >/dev/null)
+echo "✓ Multiplatform support: same worktree can target both iOS and Android!"
 
 echo "--- [4/5] bonsai worktree freeze drops dist/, keeps src/index.js ---"
 mkdir -p "$BWT1/dist"

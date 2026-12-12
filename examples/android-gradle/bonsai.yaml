@@ -1,5 +1,7 @@
-platform: android
 disk_min_gb: 20
+
+sim:
+  platform: android
 
 scripts:
   setup: ./scripts/bonsai-setup.sh

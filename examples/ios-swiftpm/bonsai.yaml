@@ -1,5 +1,7 @@
-platform: ios
 disk_min_gb: 25
+
+sim:
+  platform: ios
 
 scripts:
   setup: ./scripts/bonsai-setup.sh
