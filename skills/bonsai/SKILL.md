@@ -13,7 +13,11 @@ Use `bonsai` whenever working with parallel Git worktrees, reclaiming local buil
 bonsai doctor                                    # Verify repo config, git hook & free disk space
 bonsai init [--preset default|ios|android|backend]
 bonsai worktree create <name> [--from <base>]    # Slash-safe (feat/login -> folder feat-login)
-bonsai worktree list                             # View all worktrees, dirty/clean, merged, disk size
+bonsai worktree list                             # View all worktrees, dirty/clean, merged, port, disk size
+bonsai worktree path <name|main>                 # Print absolute path of a worktree
+bonsai worktree port <name>                      # Print deterministic isolated BONSAI_PORT for a worktree
+bonsai worktree run <name> -- <cmd...>           # Run any command inside a worktree with BONSAI_PORT exported
+bonsai switch <name|main>                        # Auto-cd into worktree (requires `eval "$(bonsai shell-init)"`)
 bonsai cache bootstrap                           # Fallback if .bonsai-bootstrapped is missing
 bonsai cache clone <src> <dest>                  # APFS Copy-on-Write clone (0 extra disk blocks on macOS)
 bonsai worktree freeze <name>                    # Drop heavy local build artifacts; keep source code

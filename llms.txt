@@ -20,7 +20,11 @@ cd bonsai && ./install.sh
 - `bonsai init [--preset default|ios|android|backend]` — Initialize `bonsai.yaml`, `.worktreeinclude`, lifecycle scripts, and Git `post-checkout` hook.
 - `bonsai doctor` — Verify repo config, hook, and disk space.
 - `bonsai worktree create <name>` — Create isolated slash-safe worktree with proactive disk guard and auto-bootstrap.
-- `bonsai worktree list` — Inspect worktrees, dirty/clean state, merged status, and disk size.
+- `bonsai worktree list` — Inspect worktrees, dirty/clean state, merged status, isolated `BONSAI_PORT`, and disk size.
+- `bonsai worktree port <name>` / `path <name>` — Print deterministic per-worktree port or path.
+- `bonsai worktree run <name> -- <cmd...>` — Execute any command inside a worktree with `BONSAI_PORT` exported.
+- `bonsai shell-init` / `bonsai switch <name|main>` — Shell integration to auto-`cd` between worktrees.
+- `bonsai cache clone <src> <dest>` — Instant APFS Copy-on-Write (`cp -Rc`) cache cloning (0 extra disk blocks on macOS).
 - `bonsai worktree freeze <name>` — Drop local build caches while keeping source code untouched.
 - `bonsai worktree archive <name> [--delete-branch]` — Safely remove clean worktree and run `scripts.archive`.
 - `bonsai gc [--dry-run]` — Sweep merged & clean worktrees and run `scripts.gc`.

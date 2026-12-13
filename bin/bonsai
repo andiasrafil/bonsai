@@ -4,6 +4,7 @@ set -euo pipefail
 VERSION="0.1.0"
 MARKER_FILE=".bonsai-bootstrapped"
 DEFAULT_MIN_DISK_GB=20
+DEFAULT_PORT_BASE=4100
 
 # Colors (disabled if not a TTY)
 if [ -t 1 ]; then
@@ -187,6 +188,18 @@ config_get() {
   echo "$val"
 }
 
+# Deterministic per-worktree port in [port_base, port_base + 999] (POSIX cksum, zero deps)
+compute_workspace_port() {
+  local main_root="$1"
+  local ws_name="$2"
+  local base
+  base="$(config_get "$main_root" "" "port_base")"
+  base="${base:-$DEFAULT_PORT_BASE}"
+  local hash
+  hash="$(printf "%s" "$ws_name" | cksum | awk '{print $1}')"
+  echo $(( base + (hash % 1000) ))
+}
+
 # Run a lifecycle script defined in bonsai.yaml (or overridden in bonsai.local.yaml)
 run_lifecycle_script() {
   local main_root="$1"
@@ -198,12 +211,16 @@ run_lifecycle_script() {
   script_cmd="$(config_get "$main_root" "scripts" "$phase")"
   [ -n "$script_cmd" ] || return 0
 
+  local ws_port
+  ws_port="$(compute_workspace_port "$main_root" "$ws_name")"
+
   info "Running scripts.$phase: $script_cmd"
   (
     cd "$wt_path"
     export BONSAI_WORKTREE_PATH="$wt_path"
     export BONSAI_ROOT_PATH="$main_root"
     export BONSAI_WORKSPACE_NAME="$ws_name"
+    export BONSAI_PORT="$ws_port"
     bash -c "$script_cmd"
   )
 }
@@ -559,8 +576,8 @@ cmd_worktree_list() {
   main_root="$(get_main_root)"
   default_branch="$(get_default_branch "$main_root")"
 
-  printf "${BOLD}%-24s %-22s %-10s %-10s %-8s %s${NC}\n" "NAME" "BRANCH" "STATE" "MERGED" "SIZE" "PATH"
-  printf "%s\n" "----------------------------------------------------------------------------------------------------"
+  printf "${BOLD}%-24s %-22s %-8s %-8s %-7s %-8s %s${NC}\n" "NAME" "BRANCH" "STATE" "MERGED" "PORT" "SIZE" "PATH"
+  printf "%s\n" "------------------------------------------------------------------------------------------------------------"
 
   local wt_path="" wt_branch=""
   while IFS= read -r line; do
@@ -572,10 +589,13 @@ cmd_worktree_list() {
         wt_branch="${line#branch refs/heads/}" ;;
       "")
         if [ -n "$wt_path" ]; then
-          local name state merged size
+          local name state merged port size
           name="$(basename "$wt_path")"
           if [ "$wt_path" = "$main_root" ]; then
             name="$name (main)"
+            port="-"
+          else
+            port="$(compute_workspace_port "$main_root" "$name")"
           fi
           if is_worktree_dirty "$wt_path"; then
             state="dirty"
@@ -590,7 +610,7 @@ cmd_worktree_list() {
             merged="no"
           fi
           size="$(du -sh "$wt_path" 2>/dev/null | awk '{print $1}')"
-          printf "%-24s %-22s %-10s %-10s %-8s %s\n" "$name" "$wt_branch" "$state" "$merged" "${size:-?}" "$wt_path"
+          printf "%-24s %-22s %-8s %-8s %-7s %-8s %s\n" "$name" "$wt_branch" "$state" "$merged" "$port" "${size:-?}" "$wt_path"
         fi
         wt_path="" wt_branch="" ;;
     esac
@@ -654,6 +674,77 @@ EOF
   fi
 
   success "Archived worktree ${BOLD}$ws_name${NC}"
+}
+
+cmd_worktree_path() {
+  require_git_repo
+  local target="${1:-}"
+  [ -n "$target" ] || die "Missing worktree name. Usage: bonsai worktree path <name|main>"
+  local main_root
+  main_root="$(get_main_root)"
+  if [ "$target" = "main" ] || [ "$target" = "root" ]; then
+    echo "$main_root"
+    return 0
+  fi
+  find_worktree_path "$main_root" "$target" || die "Worktree not found: $target"
+}
+
+cmd_worktree_port() {
+  require_git_repo
+  local target="${1:-}"
+  [ -n "$target" ] || die "Missing worktree name. Usage: bonsai worktree port <name>"
+  local main_root wt_path ws_name
+  main_root="$(get_main_root)"
+  wt_path="$(find_worktree_path "$main_root" "$target")" || die "Worktree not found: $target"
+  ws_name="$(basename "$wt_path")"
+  compute_workspace_port "$main_root" "$ws_name"
+}
+
+cmd_worktree_run() {
+  require_git_repo
+  local target="${1:-}"
+  shift || true
+  [ -n "$target" ] || die "Usage: bonsai worktree run <name> -- <command...>"
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
+  [ $# -gt 0 ] || die "Missing command. Usage: bonsai worktree run <name> -- <command...>"
+
+  local main_root wt_path ws_name ws_port
+  main_root="$(get_main_root)"
+  if [ "$target" = "main" ] || [ "$target" = "root" ]; then
+    wt_path="$main_root"
+  else
+    wt_path="$(find_worktree_path "$main_root" "$target")" || die "Worktree not found: $target"
+  fi
+  ws_name="$(basename "$wt_path")"
+  ws_port="$(compute_workspace_port "$main_root" "$ws_name")"
+
+  (
+    cd "$wt_path"
+    export BONSAI_WORKTREE_PATH="$wt_path"
+    export BONSAI_ROOT_PATH="$main_root"
+    export BONSAI_WORKSPACE_NAME="$ws_name"
+    export BONSAI_PORT="$ws_port"
+    "$@"
+  )
+}
+
+cmd_shell_init() {
+  cat <<'EOF'
+# Add this to ~/.zshrc or ~/.bashrc:
+#   eval "$(bonsai shell-init)"
+bonsai() {
+  if [ "${1:-}" = "switch" ]; then
+    shift
+    local target_path
+    target_path="$(command bonsai worktree path "$@")" || return $?
+    cd "$target_path" || return $?
+    return 0
+  fi
+  command bonsai "$@"
+}
+EOF
 }
 
 cmd_worktree_freeze() {
@@ -791,8 +882,13 @@ ${BOLD}USAGE${NC}
   bonsai init [--preset default|ios|android|backend] [--force]
   bonsai worktree create <name> [--from <base>] [--setup run|skip] [--open claude|code]
   bonsai worktree list
+  bonsai worktree path <name|main>
+  bonsai worktree port <name>
+  bonsai worktree run <name> -- <command...>
   bonsai worktree archive <name> [--force] [--delete-branch]
   bonsai worktree freeze <name>
+  bonsai switch <name|main>              (requires: eval "$(bonsai shell-init)")
+  bonsai shell-init
   bonsai cache bootstrap [--force]
   bonsai cache clone <src> <dest>
   bonsai sim <start|stop|delete|list|clean|slim|install-viewer> [options]
@@ -824,10 +920,17 @@ main() {
       case "$sub" in
         create|add)   cmd_worktree_create "$@" ;;
         list|ls)      cmd_worktree_list "$@" ;;
+        path)         cmd_worktree_path "$@" ;;
+        port)         cmd_worktree_port "$@" ;;
+        run|exec)     cmd_worktree_run "$@" ;;
         archive|rm)   cmd_worktree_archive "$@" ;;
         freeze)       cmd_worktree_freeze "$@" ;;
-        *)            die "Unknown worktree subcommand '$sub'. Use: create | list | archive | freeze" ;;
+        *)            die "Unknown worktree subcommand '$sub'. Use: create | list | path | port | run | archive | freeze" ;;
       esac ;;
+    switch)
+      die "'bonsai switch' needs shell integration. Add this to ~/.zshrc: eval \"\$(bonsai shell-init)\" (or use: cd \"\$(bonsai worktree path <name>)\")" ;;
+    shell-init)
+      cmd_shell_init ;;
     cache)
       local sub="${1:-}"
       shift || true

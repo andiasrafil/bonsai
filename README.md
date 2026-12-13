@@ -78,13 +78,18 @@ bonsai doctor
 # 3. Create a parallel worktree (slash-safe: feat/login -> folder feat-login)
 bonsai worktree create feat/login
 
-# 4. Inspect active worktrees, dirty/clean state, merged status & disk size
+# 4. Inspect active worktrees, dirty/clean state, merged status, isolated port & disk size
 bonsai worktree list
 
-# 5. Reclaim disk space without touching in-progress code
+# 5. Run a command inside a worktree (with BONSAI_PORT auto-exported) or jump into it
+bonsai worktree run feat/login -- npm test
+eval "$(bonsai shell-init)"   # add once to ~/.zshrc to enable `bonsai switch`
+bonsai switch feat/login
+
+# 6. Reclaim disk space without touching in-progress code
 bonsai worktree freeze feat/login
 
-# 6. Archive when merged (or sweep all merged worktrees)
+# 7. Archive when merged (or sweep all merged worktrees)
 bonsai worktree archive feat/login --delete-branch
 bonsai gc
 ```
@@ -107,12 +112,14 @@ scripts:
 # worktree_dir: ../custom-worktrees
 # base_branch: develop
 # branch_prefix: feat/
+# port_base: 4100              # Base port for deterministic per-worktree BONSAI_PORT
 ```
 
-Every lifecycle script receives:
+Every lifecycle script (and `bonsai worktree run`) receives:
 - `BONSAI_WORKTREE_PATH` — absolute path to the worktree
 - `BONSAI_ROOT_PATH` — absolute path to the main checkout
 - `BONSAI_WORKSPACE_NAME` — workspace name
+- `BONSAI_PORT` — deterministic isolated port per worktree (great for dev servers, Metro, or parallel XCTest)
 
 ---
 

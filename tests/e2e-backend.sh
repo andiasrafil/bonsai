@@ -47,6 +47,17 @@ test -f "$BWT2/.env"
 test -f "$BWT2/.bonsai-bootstrapped"
 echo "✓ post-checkout hook auto-bootstrapped Backend worktree!"
 
+echo "--- [2b/5] Verify BONSAI_PORT, worktree path, worktree run, and shell-init ---"
+PORT1="$(bonsai worktree port feat/auth-api)"
+PORT2="$(bonsai worktree port SampleBackend-vscode-wt)"
+test -n "$PORT1" && test -n "$PORT2" && [ "$PORT1" != "$PORT2" ]
+RESOLVED_PATH="$(bonsai worktree path feat/auth-api)"
+[ "$RESOLVED_PATH" = "$BWT1" ] || [ "$RESOLVED_PATH" = "/private$BWT1" ]
+RUN_OUT="$(bonsai worktree run feat/auth-api -- bash -c 'echo "$BONSAI_WORKSPACE_NAME:$BONSAI_PORT"')"
+[ "$RUN_OUT" = "feat-auth-api:$PORT1" ]
+bonsai shell-init | grep -q "bonsai()"
+echo "✓ BONSAI_PORT ($PORT1 vs $PORT2), worktree path, worktree run, and shell-init verified!"
+
 echo "--- [3/5] bonsai sim requires --platform when sim.platform is not set (stack-agnostic) ---"
 if (cd "$BWT1" && bonsai sim start feat-auth-api --dry-run 2>/dev/null); then
   echo "✗ FAIL: should require --platform when sim.platform is unset"
