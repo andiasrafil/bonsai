@@ -46,6 +46,16 @@ flowchart LR
 | **Mobile UI QA *(optional)*** | Different tools & prompts for iOS vs. Android | Unified `@e1, @e2...` accessibility driver (`adb` + built-in XCTest, swappable via `--driver`) |
 | **AI Agent Onboarding** | Re-explain worktree & testing commands every session | `./install.sh` auto-installs `SKILL.md` so coding agents know `bonsai` out of the box |
 
+### Measured Benchmarks (Apple Silicon macOS, APFS)
+
+| Benchmark | Before (Plain / Stock) | After (`bonsai`) | Result |
+| :--- | :--- | :--- | :--- |
+| **Clone 500 MB Cache (250 files)** | `cp -R`: `304.7 ms`, `+500 MB` disk | `bonsai cache clone` (APFS CoW): `63.8 ms`, `0.0 MB` extra disk, 100% isolated | **4.8x faster, -100% extra disk** |
+| **Parallel Swift Build (Worktree #2)** | Cold build: `8.9–9.4 s` | Warm build via `post-checkout` shared cache: `2.5–2.6 s` | **~3.5x faster (-72%)** |
+| **Emergency Disk Recovery (`freeze`)** | Manual cleanup / delete worktree | `112 MB -> 52 KB` (uncommitted source code untouched) | **-99.95% worktree size** |
+| **iOS Simulator RAM (`phys_footprint`)** | Stock iOS 27.2 (`iPhone Duo`): `7.85 GB`, `205` procs | `bonsai sim slim` (Core Allowlist): `3.09 GB`, `134` procs | **-4.76 GB RAM (-60.6%)** |
+| **Android Emulator (`-read-only` + `slim`)** | Stock AVD: `359` procs, `8–10 GB` disk per AVD | `304` procs, 1 shared `-read-only` base AVD, animations disabled | **-15.3% procs, ~16–20 GB disk saved (3x parallel)** |
+
 ---
 
 ## Features
