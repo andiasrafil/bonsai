@@ -15,6 +15,7 @@ bonsai init [--preset default|ios|android|backend]
 bonsai worktree create <name> [--from <base>]    # Slash-safe (feat/login -> folder feat-login)
 bonsai worktree list                             # View all worktrees, dirty/clean, merged, disk size
 bonsai cache bootstrap                           # Fallback if .bonsai-bootstrapped is missing
+bonsai cache clone <src> <dest>                  # APFS Copy-on-Write clone (0 extra disk blocks on macOS)
 bonsai worktree freeze <name>                    # Drop heavy local build artifacts; keep source code
 bonsai worktree archive <name> [--delete-branch] # Safe removal (blocks dirty worktrees unless --force)
 bonsai gc [--dry-run]                            # Sweep merged & clean worktrees + run scripts.gc

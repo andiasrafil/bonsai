@@ -128,7 +128,19 @@ get_free_disk_gb() {
   df -k "$target_dir" | awk 'NR==2 { printf "%d", $4 / 1048576 }'
 }
 
-# Copy files matching .worktreeinclude from main_root to worktree_path
+# Copy-on-Write helper: APFS clonefile (macOS `cp -Rc`), Btrfs/XFS (`--reflink=auto`), fallback `cp -R`
+cow_copy() {
+  local src="$1"
+  local dest="$2"
+  mkdir -p "$(dirname "$dest")"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    cp -Rc "$src" "$dest" 2>/dev/null || cp -R "$src" "$dest"
+  else
+    cp -R --reflink=auto "$src" "$dest" 2>/dev/null || cp -R "$src" "$dest"
+  fi
+}
+
+# Copy files matching .worktreeinclude from main_root to worktree_path (using CoW when supported)
 copy_worktree_includes() {
   local main_root="$1"
   local wt_path="$2"
@@ -149,15 +161,14 @@ copy_worktree_includes() {
       local rel="${match#$main_root/}"
       local dest="$wt_path/$rel"
       if [ ! -e "$dest" ]; then
-        mkdir -p "$(dirname "$dest")"
-        cp -R "$match" "$dest"
+        cow_copy "$match" "$dest"
         copied=$((copied + 1))
       fi
     done < <(cd "$main_root" && find . -path "./.git" -prune -o -path "./$pattern" -print 2>/dev/null | sed 's|^\./|'"$main_root/"'|')
   done < "$include_file"
 
   if [ "$copied" -gt 0 ]; then
-    success "Copied $copied item(s) from .worktreeinclude"
+    success "Copied $copied item(s) from .worktreeinclude (CoW)"
   fi
 }
 
@@ -362,6 +373,19 @@ cmd_cache_bootstrap() {
   run_lifecycle_script "$main_root" "$cur_root" "$ws_name" "setup"
   date -u +"%Y-%m-%dT%H:%M:%SZ" > "$cur_root/$MARKER_FILE"
   success "Worktree bootstrapped ($MARKER_FILE written)"
+}
+
+cmd_cache_clone() {
+  local src="${1:-}"
+  local dest="${2:-}"
+  [ -n "$src" ] && [ -n "$dest" ] || die "Usage: bonsai cache clone <src> <dest>"
+  [ -e "$src" ] || die "Source path does not exist: $src"
+  if [ -e "$dest" ]; then
+    warn "Destination already exists (skipped): $dest"
+    return 0
+  fi
+  cow_copy "$src" "$dest"
+  success "Cloned (CoW) $src -> $dest"
 }
 
 resolve_worktree_dir() {
@@ -770,6 +794,7 @@ ${BOLD}USAGE${NC}
   bonsai worktree archive <name> [--force] [--delete-branch]
   bonsai worktree freeze <name>
   bonsai cache bootstrap [--force]
+  bonsai cache clone <src> <dest>
   bonsai sim <start|stop|delete|list|clean|slim|install-viewer> [options]
   bonsai ui <devices|snapshot|tap|type|swipe|screenshot|open-url> [options]
   bonsai gc [--dry-run]
@@ -808,7 +833,8 @@ main() {
       shift || true
       case "$sub" in
         bootstrap)    cmd_cache_bootstrap "$@" ;;
-        *)            die "Unknown cache subcommand '$sub'. Use: bootstrap" ;;
+        clone)        cmd_cache_clone "$@" ;;
+        *)            die "Unknown cache subcommand '$sub'. Use: bootstrap | clone" ;;
       esac ;;
     sim)
       command -v python3 >/dev/null 2>&1 || die "python3 is required for 'bonsai sim'."

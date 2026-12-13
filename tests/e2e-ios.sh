@@ -156,8 +156,11 @@ rm -f "$APP_DIR/bonsai.local.yaml"
 echo "✓ Built-in XCTest default + --driver / env / bonsai.local.yaml overrides verified!"
 
 echo ""
-echo "=== [7/9] bonsai worktree freeze (reclaim real Swift .build artifacts, keep code) ==="
+echo "=== [7/9] bonsai cache clone (APFS CoW) + bonsai worktree freeze ==="
 test -d "$WT1/.build"
+bonsai cache clone "$WT1/.build" "$TMP_DIR/cow-build-copy"
+test -d "$TMP_DIR/cow-build-copy"
+rm -rf "$TMP_DIR/cow-build-copy"
 bonsai worktree freeze feat-decrement
 test ! -d "$WT1/.build"
 grep -q "decrement" "$WT1/Sources/CounterApp/Counter.swift"

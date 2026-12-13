@@ -51,7 +51,7 @@ flowchart LR
 ## Features
 
 - **Stack-Agnostic Lifecycle (`bonsai.yaml`):** Define `setup`, `archive`, `freeze`, and `gc` scripts inside your repo. Works with any language or monorepo.
-- **Universal Auto-Bootstrap:** Installs a standard Git `post-checkout` hook + `.worktreeinclude` file copying so new worktrees are ready immediately regardless of how they were created.
+- **Universal Auto-Bootstrap & APFS Copy-on-Write:** Installs a standard Git `post-checkout` hook + `.worktreeinclude` using macOS APFS CoW (`cp -Rc`, 0 extra disk blocks) and provides `bonsai cache clone <src> <dest>` for instant isolated cache cloning (`Pods`, `node_modules`, `.build`, `target`).
 - **Safe & Emergency Disk Cleanup:**
   - `bonsai worktree freeze <name>` — drop local build caches to reclaim gigabytes immediately while keeping uncommitted source code untouched.
   - `bonsai worktree archive <name>` — safety check prevents deleting dirty worktrees unless `--force` is passed.
