@@ -20,6 +20,34 @@ Working on multiple branches or parallel coding sessions hits the same friction:
 
 ---
 
+## What You Get at a Glance
+
+```mermaid
+flowchart LR
+    Dev["Any Editor / Terminal / AI Agent"] --> WT["New Worktree\n(bonsai or git worktree add)"]
+    WT --> Hook["Git post-checkout Hook\n+ bonsai.yaml + .worktreeinclude"]
+    Hook --> W1["Worktree A\nfeat-login"]
+    Hook --> W2["Worktree B\nfix-checkout"]
+    Hook --> W3["Worktree C\nrefactor-api"]
+    Cache[("Shared Local Cache\nSPM / Gradle / Deps")] -. symlink .-> W1
+    Cache -. symlink .-> W2
+    Cache -. symlink .-> W3
+    W1 & W2 & W3 --> Clean["Lifecycle Controls\nfreeze · archive · gc"]
+    W1 & W2 -. optional .-> Mobile["Mobile Add-ons\nbonsai sim (slim) · bonsai ui (@e1)"]
+```
+
+| Area | Without Bonsai | With Bonsai |
+| :--- | :--- | :--- |
+| **Parallel Worktrees** | Manual setup, missing `.env` / local configs, duplicated caches | Auto-bootstrapped via Git `post-checkout` hook + `.worktreeinclude` |
+| **Tool & Policy Lock-in** | Relies on editor plugins or custom agent hooks (often blocked by org policy) | 100% standard Git + Bash/Python stdlib — works with any editor or agent |
+| **Disk Space Recovery** | Delete entire worktree or hunt down `DerivedData` / `build/` manually | `bonsai worktree freeze` drops build artifacts (e.g. `112 MB -> 52 KB`) while keeping uncommitted code |
+| **Cleanup Safety** | Risk deleting uncommitted work or leaving stale worktrees behind | `archive` blocks dirty worktrees; `gc` sweeps merged branches safely |
+| **Mobile Simulators *(optional)*** | Heavy stock simulators (~4–7 GB RAM each) & duplicated 8–10 GB AVDs | `bonsai sim slim` cuts iOS RAM by ~45–60% (dynamic Core Allowlist) & shares 1 `-read-only` Android AVD |
+| **Mobile UI QA *(optional)*** | Different tools & prompts for iOS vs. Android | Unified `@e1, @e2...` accessibility driver (`adb` + built-in XCTest, swappable via `--driver`) |
+| **AI Agent Onboarding** | Re-explain worktree & testing commands every session | `./install.sh` auto-installs `SKILL.md` so coding agents know `bonsai` out of the box |
+
+---
+
 ## Features
 
 - **Stack-Agnostic Lifecycle (`bonsai.yaml`):** Define `setup`, `archive`, `freeze`, and `gc` scripts inside your repo. Works with any language or monorepo.
