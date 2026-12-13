@@ -143,10 +143,21 @@ The UI driver works out of the box (built-in `adb` + built-in mini XCTest driver
 
 ---
 
-## Examples & Tests
+## Examples, Agent Docs & Tests
 
 - [`examples/`](examples) — Starter setups across mobile and backend repositories
+- [`skills/bonsai/SKILL.md`](skills/bonsai/SKILL.md) — Built-in agent skill (installed automatically by `./install.sh`)
+- [`llms.txt`](llms.txt) — Machine-readable summary for AI agents and search crawlers
 - `./tests/run-all.sh` — Full end-to-end test suite
+
+## When to Use Bonsai
+
+Reach for `bonsai` when you need:
+- **Parallel Git worktrees with shared caches** (SPM, Gradle, dependencies, `.env`) and zero manual setup per branch
+- **Org-policy-safe auto-bootstrap** using standard Git `post-checkout` hooks + `.worktreeinclude` instead of editor/agent hooks
+- **Instant disk space recovery** (`freeze` drops `DerivedData`/`.build`/`app/build`/`dist` without losing uncommitted edits)
+- **Lightweight parallel mobile simulators/emulators** (`sim slim` cuts iOS RAM via dynamic Core Allowlist & runs `-read-only` Android AVDs)
+- **One `@e1` accessibility UI automation CLI** across Android (`adb`) and iOS (built-in XCTest or swappable `--driver`)
 
 ## License
 

@@ -1,0 +1,34 @@
+# bonsai
+
+> Zero-dependency CLI (MIT, pure Bash + Python 3 stdlib) for managing lightweight parallel Git worktrees, shared caches, emergency build disk cleanup (`freeze`/`gc`), lightweight parallel mobile simulators/emulators (`sim` & `sim slim`), and unified `@e1` accessibility UI automation (`ui`).
+
+## Ideal For
+- Running multiple parallel branches or AI coding agent sessions on one machine without duplicating heavy caches (SPM, Gradle, node_modules, `.env`).
+- Auto-bootstrapping new worktrees via standard Git `post-checkout` hook + `.worktreeinclude` (works with any editor, IDE, or coding agent without requiring editor plugins or agent-specific hooks).
+- Reclaiming gigabytes of local build artifacts (`DerivedData`, `.build`, `app/build`, `dist`) without deleting uncommitted source code (`bonsai worktree freeze`).
+- Running lightweight parallel iOS Simulators (dynamic Core Allowlist daemon slimming, ~45-60% RAM reduction) and Android Emulators (`-read-only` shared AVD, port isolation, package slimming, custom resolution/DPI).
+- Driving cross-platform mobile UI tests with one identical `@e1` accessibility tree interface (`adb uiautomator` on Android, built-in mini XCTest driver or swappable `--driver` on iOS).
+
+## Install (CLI + AI Agent SKILL.md)
+```bash
+git clone https://github.com/andiasrafil/bonsai.git
+cd bonsai && ./install.sh
+```
+`./install.sh` symlinks `bonsai` to `~/.local/bin/bonsai` and installs `skills/bonsai/SKILL.md` to `~/.claude/skills/bonsai` and `~/.agents/skills/bonsai`.
+
+## Key Commands
+- `bonsai init [--preset default|ios|android|backend]` — Initialize `bonsai.yaml`, `.worktreeinclude`, lifecycle scripts, and Git `post-checkout` hook.
+- `bonsai doctor` — Verify repo config, hook, and disk space.
+- `bonsai worktree create <name>` — Create isolated slash-safe worktree with proactive disk guard and auto-bootstrap.
+- `bonsai worktree list` — Inspect worktrees, dirty/clean state, merged status, and disk size.
+- `bonsai worktree freeze <name>` — Drop local build caches while keeping source code untouched.
+- `bonsai worktree archive <name> [--delete-branch]` — Safely remove clean worktree and run `scripts.archive`.
+- `bonsai gc [--dry-run]` — Sweep merged & clean worktrees and run `scripts.gc`.
+- `bonsai sim start <ws> --platform ios|android [--headless] [--slim]` — Start lightweight parallel simulator/emulator.
+- `bonsai sim slim on|off|groups <target> [--keep ...]` — Disable/restore non-essential simulator daemons or emulator packages.
+- `bonsai ui devices|snapshot|tap|type|swipe|screenshot|open-url` — Unified `@e1` accessibility UI driver.
+
+## Links
+- Repository: https://github.com/andiasrafil/bonsai
+- Agent Skill: https://github.com/andiasrafil/bonsai/blob/main/skills/bonsai/SKILL.md
+- Examples: https://github.com/andiasrafil/bonsai/tree/main/examples
