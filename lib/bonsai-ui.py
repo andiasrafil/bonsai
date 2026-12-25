@@ -598,8 +598,9 @@ def cmd_screenshot(args: argparse.Namespace) -> None:
         if args.dry_run:
             print(f"[dry-run] adb -s {args.target} exec-out screencap -p > {out}")
             return
+        adb_bin = find_adb() or "adb"
         with out.open("wb") as f:
-            subprocess.run(["adb", "-s", args.target, "exec-out", "screencap", "-p"], check=True, stdout=f)
+            subprocess.run([adb_bin, "-s", args.target, "exec-out", "screencap", "-p"], check=True, stdout=f)
     else:
         cmd = ["xcrun", "simctl", "io", args.target, "screenshot", str(out)]
         if args.dry_run:
