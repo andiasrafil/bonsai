@@ -446,9 +446,28 @@ def cmd_snapshot(args: argparse.Namespace) -> None:
         print(format_elements_compact(elements))
 
 
+def find_yubi() -> Optional[str]:
+    p = shutil.which("yubi")
+    if p:
+        return p
+    cand = os.path.expanduser("~/.local/bin/yubi")
+    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+
+
 def cmd_tap(args: argparse.Namespace) -> None:
     platform = detect_platform(args.target, args.platform)
     x, y = resolve_coords(args.target, args.ref)
+
+    explicit_driver = getattr(args, "driver", None)
+    if explicit_driver == "yubi" or (not explicit_driver and not args.dry_run and find_yubi()):
+        yubi_bin = find_yubi() or "yubi"
+        cmd = [yubi_bin, "tap", "-t", args.target, "-x", str(x), "-y", str(y)]
+        if args.dry_run:
+            print("[dry-run]", " ".join(cmd))
+            return
+        run_cmd(cmd)
+        print(f"✓ Tapped {args.ref} at ({x}, {y}) on {args.target} via yubi")
+        return
 
     if platform == "android":
         cmd = ["adb", "-s", args.target, "shell", "input", "tap", str(x), str(y)]
@@ -499,7 +518,10 @@ def cmd_type(args: argparse.Namespace) -> None:
             if args.ref:
                 x, y = resolve_coords(args.target, args.ref)
                 cmds.append([driver, "tap", "--udid", args.target, "-x", str(x), "-y", str(y)])
-            cmds.append([driver, "type", "--udid", args.target, args.text])
+            if os.path.basename(driver) == "yubi":
+                cmds.append([driver, "type", "-t", args.target, "--text", args.text])
+            else:
+                cmds.append([driver, "type", "--udid", args.target, args.text])
             if args.dry_run:
                 for c in cmds:
                     print("[dry-run]", " ".join(c))
