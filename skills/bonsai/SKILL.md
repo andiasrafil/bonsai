@@ -1,64 +1,53 @@
 ---
 name: bonsai
-description: Use the `bonsai` CLI to manage isolated Git worktrees, shared caches, disk cleanup (`freeze`/`gc`), lightweight parallel iOS/Android simulators (`bonsai sim` & `bonsai sim slim`), and unified `@e1` accessibility UI automation (`bonsai ui`).
+description: Use `matsu` (Rust) / `bonsai` for isolated Git worktrees, APFS CoW cache cloning, and disk cleanup (`freeze`/`gc`), plus `yubi` & `yubi sentei` for ultra-fast native iOS/Android UI automation, Maestro YAML flows, MCP tools, and headless slim simulators.
 ---
 
-# bonsai — Agent Reference
+# Bonsai Ecosystem — Agent Reference (`matsu` · `yubi` · `sentei`)
 
-Use `bonsai` whenever working with parallel Git worktrees, reclaiming local build storage, managing lightweight iOS/Android simulators, or driving mobile UI tests via accessibility snapshots.
+Prefer **`matsu`** (native Rust, `~558 KB`, in `~/.local/bin/matsu`) over legacy `bonsai` for worktree/cache management, and **`yubi`** (`~576 KB`, in `~/.local/bin/yubi`) for all iOS Simulator & Android Emulator UI automation, YAML E2E flows, and simulator slimming (**Sentei**).
 
-## 1. Worktrees & Shared Cache
-
-```bash
-bonsai doctor                                    # Verify repo config, git hook & free disk space
-bonsai init [--preset default|ios|android|backend]
-bonsai worktree create <name> [--from <base>]    # Slash-safe (feat/login -> folder feat-login)
-bonsai worktree list                             # View all worktrees, dirty/clean, merged, port, disk size
-bonsai worktree path <name|main>                 # Print absolute path of a worktree
-bonsai worktree port <name>                      # Print deterministic isolated BONSAI_PORT for a worktree
-bonsai worktree run <name> -- <cmd...>           # Run any command inside a worktree with BONSAI_PORT exported
-bonsai switch <name|main>                        # Auto-cd into worktree (requires `eval "$(bonsai shell-init)"`)
-bonsai cache bootstrap                           # Fallback if .bonsai-bootstrapped is missing
-bonsai cache clone <src> <dest>                  # APFS Copy-on-Write clone (0 extra disk blocks on macOS)
-bonsai worktree freeze <name>                    # Drop heavy local build artifacts; keep source code
-bonsai worktree archive <name> [--delete-branch] # Safe removal (blocks dirty worktrees unless --force)
-bonsai gc [--dry-run]                            # Sweep merged & clean worktrees + run scripts.gc
-```
-
-- Before building in a linked worktree, if `.bonsai-bootstrapped` is missing, run `bonsai cache bootstrap`.
-- Configuration precedence: `CLI flags` > `Env vars` > `bonsai.local.yaml` (gitignored) > `bonsai.yaml` > built-in defaults.
-
-## 2. Lightweight Parallel Simulators / Emulators (`bonsai sim`)
+## 1. Worktrees, APFS CoW Cache & Disk Cleanup (`matsu`)
 
 ```bash
-bonsai sim start <workspace> --platform ios --headless --slim
-bonsai sim start <workspace> --platform android --headless --slim
-bonsai sim list
-bonsai sim stop <workspace> [--platform ios|android]
-bonsai sim clean
+matsu doctor                                    # Verify repo config, git hook & free disk space
+matsu init [--preset default|ios|android|backend]
+matsu worktree create <name> [--from <base>]    # Isolated worktree + deterministic BONSAI_PORT
+matsu worktree list                             # View all worktrees, dirty/clean, port, disk size
+matsu worktree path <name|main>                 # Print absolute path of a worktree
+matsu worktree port <name>                      # Print deterministic isolated BONSAI_PORT
+matsu cache clone <src> <dest>                  # APFS Copy-on-Write clone (~64 ms, 0 extra disk blocks)
+matsu worktree freeze <name>                    # Drop heavy local build artifacts; keep source code
+matsu worktree archive <name> [--delete-branch] # Safe removal (blocks dirty worktrees unless --force)
+matsu gc [--dry-run]                            # Sweep merged & clean worktrees + run scripts.gc
 ```
 
-- Multiplatform repos (Flutter, React Native, KMP) can run both `--platform ios` and `--platform android` in the same workspace.
-- For sharded QA on a single task, use distinct workspace slot names (e.g. `feat-checkout-s1`, `feat-checkout-s2`).
-- Customize slimming when a test needs specific OS services:
-  ```bash
-  bonsai sim slim groups                         # List iOS & Android slim groups
-  bonsai sim slim on <target> --keep photos,maps # Keep specific groups or exact daemon labels
-  bonsai sim slim off <target>                   # Restore to stock
-  ```
-
-## 3. Unified Accessibility UI Driver (`bonsai ui`)
-
-Use the same compact `@e1, @e2...` workflow on both Android (`adb`) and iOS (built-in mini XCTest driver or `--driver` / `BONSAI_IOS_UI_DRIVER`):
+## 2. Sentei (剪定) — Lightweight Parallel Simulators (`yubi sentei` / `matsu sim`)
 
 ```bash
-bonsai ui devices
-bonsai ui snapshot --target <udid|emulator-5554> --interactive
-bonsai ui type "user@example.com" --ref @e1 --target <target>
-bonsai ui tap @e2 --target <target>
-bonsai ui swipe up --target <target>
-bonsai ui screenshot /tmp/step.png --target <target>
-bonsai ui open-url "myapp://route" --target <target>
+yubi devices                                                    # List iOS Simulators & Android Emulators
+yubi sentei -t <UDID|emulator-5554> --profile yubi              # Live prune non-core daemons (no reboot, before->after RAM)
+yubi sentei -t <UDID> --profile standard --keep push,maps       # Keep XCTest / specific daemon groups
+yubi sentei -t <emulator-5554> --save-snapshot bonsai_slim      # Slim Android + save golden QuickBoot snapshot
+yubi sentei -t <TARGET> --off                                   # Restore pruned daemons/packages
+matsu sim start <workspace> --platform ios|android --headless --slim
 ```
 
-**Recommended QA loop:** `snapshot --interactive` -> inspect `@eN` refs -> perform `tap`/`type`/`swipe` -> re-run `snapshot` to verify state -> capture `screenshot` as evidence.
+- Boot iOS Simulators headlessly (`xcrun simctl boot <UDID>`, without opening `Simulator.app`) + `yubi sentei -t <UDID> --profile yubi` to cut RAM from `~3.8 GB` to `~1.1 GB` per simulator.
+
+## 3. Native UI Automation & Maestro YAML Flows (`yubi` / `yubi mcp`)
+
+Prefer the native **`yubi` MCP server** (`yubi_devices`, `yubi_tap`, `yubi_swipe`, `yubi_type`, `yubi_button`, `yubi_describe_ui`, `yubi_flow`, `yubi_serve`) when available, or invoke the CLI directly:
+
+```bash
+yubi serve -t <TARGET> &                                        # Start resident daemon (49.9 ms iOS / 14.7 ms Android taps)
+yubi describe-ui -t <TARGET> --interactive                      # Compact @e1, @e2... accessibility refs
+yubi tap -t <TARGET> @e1                                        # Tap by @eN ref, --label "...", --id "...", or -x/-y
+yubi type -t <TARGET> --text "hello"
+yubi swipe -t <TARGET> --x1 200 --y1 600 --x2 200 --y2 200
+yubi flow -t <TARGET> path/to/flow.yaml                         # Run Maestro-compatible .yaml or .flow script
+yubi test -t <TARGET> flows/ --junit report.xml                 # Batch E2E suite with JUnit XML output
+yubi stop -t <TARGET>                                           # Stop resident daemon
+```
+
+**Recommended QA loop:** `yubi sentei` (headless slim) -> `yubi serve` -> `describe-ui --interactive` -> `tap`/`type`/`swipe` or `yubi flow` -> verify with `yubi test --junit`.
